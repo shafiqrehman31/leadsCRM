@@ -43,7 +43,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const [whConfigured, setWhConfigured] = useState(false);
   const [envConfigured, setEnvConfigured] = useState(false);
   const [publicAppUrl, setPublicAppUrl] = useState<string | null>(null);
-  const [customPublicUrl, setCustomPublicUrl] = useState('');
+  const [customPublicUrl, setCustomPublicUrl] = useState('https://leadscrm-one.vercel.app');
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [snippetTab, setSnippetTab] = useState<'js' | 'html' | 'curl'>('html');
@@ -117,7 +117,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const currentOrigin =
     publicAppUrl || (typeof window !== 'undefined' ? window.location.origin : '');
   const isDevPreview = currentOrigin.includes('ais-dev-') || currentOrigin.includes('localhost');
-  const externalOrigin = (customPublicUrl.trim() || currentOrigin).replace(/\/$/, '');
+  const externalOrigin = (customPublicUrl.trim() || (isDevPreview ? 'https://leadscrm-one.vercel.app' : currentOrigin)).replace(/\/$/, '');
   const webhookBaseUrl = useUniversalEndpoint
     ? `${externalOrigin}/api/webhooks/leads`
     : `${externalOrigin}/api/webhooks/leads/${whEntitySlug}`;
@@ -325,27 +325,25 @@ document.addEventListener("submit", function(e) {
               Status:{' '}
               <span className={`font-semibold ${whConfigured ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
                 {envConfigured
-                  ? 'CRM_WEBHOOK_SECRET active via AI Studio Secrets'
+                  ? 'CRM_WEBHOOK_SECRET active via Environment Secrets'
                   : whConfigured
-                  ? 'Active for this session (save in AI Studio Secrets for production)'
+                  ? 'Active for this session (save CRM_WEBHOOK_SECRET in Vercel / AI Studio Environment Variables)'
                   : 'Not configured yet — click Generate Webhook Key below'}
               </span>
             </p>
-            {isDevPreview && !customPublicUrl.trim() && (
-              <p className="text-amber-600 dark:text-amber-400 leading-relaxed">
-                You are currently on the private AI Studio Dev Preview (<code className="font-mono text-[11px]">ais-dev</code>). External websites cannot reach <code className="font-mono text-[11px]">ais-dev</code> (login gated) or an unshared <code className="font-mono text-[11px]">ais-pre</code> URL (404 Page not found). Click the <strong>Deploy</strong> (rocket) button in AI Studio to deploy to <strong>Cloud Run</strong>, then open your deployed <code className="font-mono text-[11px]">*.run.app</code> URL or paste it below:
-              </p>
-            )}
+            <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+              For Vercel (<code className="font-mono text-[11px]">leadscrm-one.vercel.app</code>): add <code className="font-mono text-[11px]">CRM_WEBHOOK_SECRET</code> in Vercel Project Settings → Environment Variables, add <code className="font-mono text-[11px]">leadscrm-one.vercel.app</code> to Firebase Authorized Domains, and redeploy with the latest code (including <code className="font-mono text-[11px]">vercel.json</code> and <code className="font-mono text-[11px]">api/index.ts</code>).
+            </p>
             <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
               <label htmlFor="public-crm-url" className="text-slate-600 dark:text-slate-300 font-medium whitespace-nowrap">
-                Deployed Cloud Run URL:
+                Live CRM URL:
               </label>
               <input
                 id="public-crm-url"
                 type="url"
                 value={customPublicUrl}
                 onChange={(e) => setCustomPublicUrl(e.target.value)}
-                placeholder="https://your-crm-service-xxxx.run.app (paste after Cloud Run deploy)"
+                placeholder="https://leadscrm-one.vercel.app"
                 className="flex-1 px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161E2E] text-slate-900 dark:text-white"
               />
             </div>
