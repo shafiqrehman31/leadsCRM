@@ -1,0 +1,6 @@
+{
+  "name": "Emirates Unified CRM",
+  "description": "Multi-entity UAE corporate setup CRM unifying Simply Biz, SimplyBizNest, VentureZone UAE, and upcoming ventures with pipeline tracking, compliance vault, automation workflows, accounting/storage sync, RBAC, and offline PWA access.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

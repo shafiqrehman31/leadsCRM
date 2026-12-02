@@ -1,0 +1,246 @@
+{
+  "entities": {
+    "BusinessEntity": {
+      "title": "BusinessEntity",
+      "description": "A UAE corporate service platform or upcoming venture managed inside the CRM",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-z0-9\\-]+$" },
+        "websiteUrl": { "type": "string", "minLength": 8, "maxLength": 200 },
+        "tagline": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "jurisdictionFocus": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "upcoming", "archived"] },
+        "monthlyTargetAed": { "type": "number" },
+        "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "slug", "websiteUrl", "tagline", "jurisdictionFocus", "status", "monthlyTargetAed", "ownerId", "createdAt", "updatedAt"]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "A unified corporate setup lead or deal across Simply Biz, SimplyBizNest, VentureZone UAE, and future ventures",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "contactName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "stage": { "type": "string", "enum": ["new_lead", "contacted", "not_answered", "call_back", "lead_closed", "lead_lost", "new_inquiry", "discovery_kyc", "proposal_sent", "license_processing", "closed_won", "closed_lost"] },
+        "dealValueAed": { "type": "number" },
+        "jurisdiction": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "serviceType": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "sourceChannel": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "assignedToUid": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedToName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "department": { "type": "string", "enum": ["Sales & Advisory", "PRO & Government", "Legal & Licensing", "Accounting & Tax"] },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "nextFollowUpAt": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "entityId", "entityName", "companyName", "contactName", "email", "phone", "stage", "dealValueAed", "jurisdiction", "serviceType", "sourceChannel", "assignedToUid", "assignedToName", "department", "priority", "ownerId", "createdAt", "updatedAt"]
+    },
+    "ComplianceDocument": {
+      "title": "ComplianceDocument",
+      "description": "Tracked corporate formation, KYC, or government licensing document linked to a lead and entity",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "leadId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "entityId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["passport", "emirates_id", "visa_permit", "trade_name", "initial_approval", "moa_aoa", "ejari_lease", "tax_vat", "bank_kyc"] },
+        "status": { "type": "string", "enum": ["missing", "pending_review", "verified", "expiring_soon", "rejected"] },
+        "storageProvider": { "type": "string", "enum": ["google_drive", "onedrive", "dropbox", "internal"] },
+        "storageUrl": { "type": "string", "maxLength": 500 },
+        "expiryDate": { "type": "string", "maxLength": 40 },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "leadId", "companyName", "entityId", "title", "category", "status", "storageProvider", "ownerId", "createdAt", "updatedAt"]
+    },
+    "AutomationRule": {
+      "title": "AutomationRule",
+      "description": "Custom cross-platform trigger-action automation workflow rule",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "entityId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "trigger": { "type": "string", "enum": ["lead_created", "stage_changed", "doc_expiring", "followup_overdue", "deal_won"] },
+        "action": { "type": "string", "enum": ["send_followup", "push_alert", "sync_accounting", "provision_drive", "assign_advisor"] },
+        "channel": { "type": "string", "enum": ["email", "whatsapp", "push", "webhook"] },
+        "delayHours": { "type": "number" },
+        "templateText": { "type": "string", "maxLength": 1000 },
+        "enabled": { "type": "boolean" },
+        "executionCount": { "type": "number" },
+        "lastRunAt": { "type": "string", "maxLength": 40 },
+        "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "entityId", "trigger", "action", "channel", "delayHours", "enabled", "executionCount", "ownerId", "createdAt", "updatedAt"]
+    },
+    "FollowUpTask": {
+      "title": "FollowUpTask",
+      "description": "Scheduled or automated follow-up task linked to a lead",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "leadId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "entityId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channel": { "type": "string", "enum": ["email", "whatsapp", "call", "meeting"] },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "dueAt": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["scheduled", "sent", "completed", "overdue"] },
+        "automated": { "type": "boolean" },
+        "assignedToUid": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "leadId", "companyName", "entityId", "channel", "subject", "dueAt", "status", "automated", "assignedToUid", "ownerId", "createdAt", "updatedAt"]
+    },
+    "IntegrationConnection": {
+      "title": "IntegrationConnection",
+      "description": "Accounting, cloud storage, or webhook synchronization integration",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "provider": { "type": "string", "enum": ["quickbooks", "xero", "zoho_books", "google_drive", "onedrive", "dropbox", "webhook"] },
+        "category": { "type": "string", "enum": ["accounting", "storage", "webhook"] },
+        "entityScope": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["connected", "disconnected", "syncing", "error"] },
+        "endpointUrl": { "type": "string", "maxLength": 300 },
+        "lastSyncAt": { "type": "string", "maxLength": 40 },
+        "recordsSynced": { "type": "number" },
+        "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "provider", "category", "entityScope", "status", "recordsSynced", "ownerId", "createdAt", "updatedAt"]
+    },
+    "TeamDirectoryMember": {
+      "title": "TeamDirectoryMember",
+      "description": "Non-PII team member profile and supervisor performance metrics",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["super_admin", "entity_manager", "sales_advisor", "pro_officer", "accountant", "viewer"] },
+        "department": { "type": "string", "enum": ["Sales & Advisory", "PRO & Government", "Legal & Licensing", "Accounting & Tax", "Executive"] },
+        "primaryEntityId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "activeDealsCount": { "type": "number" },
+        "closedRevenueAed": { "type": "number" },
+        "conversionRatePct": { "type": "number" },
+        "avgResponseHours": { "type": "number" },
+        "docsVerifiedCount": { "type": "number" },
+        "active": { "type": "boolean" },
+        "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "displayName", "role", "department", "primaryEntityId", "activeDealsCount", "closedRevenueAed", "conversionRatePct", "avgResponseHours", "docsVerifiedCount", "active", "ownerId", "createdAt", "updatedAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Private user account PII and RBAC preferences isolated to owner and admins",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["super_admin", "entity_manager", "sales_advisor", "pro_officer", "accountant", "viewer"] },
+        "department": { "type": "string", "enum": ["Sales & Advisory", "PRO & Government", "Legal & Licensing", "Accounting & Tax", "Executive"] },
+        "pushEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "department", "pushEnabled", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator grant document",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedBy": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "grantedBy", "createdAt"]
+    },
+    "PushNotification": {
+      "title": "PushNotification",
+      "description": "Real-time task and pipeline alert notification",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 400 },
+        "type": { "type": "string", "enum": ["lead", "document", "automation", "sync", "system"] },
+        "entityId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "read": { "type": "boolean" },
+        "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recipientUid", "title", "message", "type", "entityId", "read", "ownerId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/entities/{entityId}": {
+      "schema": { "$ref": "#/entities/BusinessEntity" },
+      "description": "Registered business entities and upcoming ventures"
+    },
+    "/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/Lead" },
+      "description": "Unified sales pipeline leads and corporate setup deals"
+    },
+    "/documents/{docId}": {
+      "schema": { "$ref": "#/entities/ComplianceDocument" },
+      "description": "Tracked UAE compliance, KYC, and formation documents"
+    },
+    "/automations/{ruleId}": {
+      "schema": { "$ref": "#/entities/AutomationRule" },
+      "description": "Custom trigger-action automation workflows"
+    },
+    "/followups/{followupId}": {
+      "schema": { "$ref": "#/entities/FollowUpTask" },
+      "description": "Automated and manual follow-up schedule items"
+    },
+    "/integrations/{integrationId}": {
+      "schema": { "$ref": "#/entities/IntegrationConnection" },
+      "description": "Accounting, cloud storage, and webhook integrations"
+    },
+    "/team_directory/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamDirectoryMember" },
+      "description": "Team performance and RBAC directory without PII"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Private user PII and role configuration"
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin role registry"
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/PushNotification" },
+      "description": "Real-time task and workflow notifications"
+    }
+  }
+}

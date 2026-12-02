@@ -1,0 +1,508 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 2 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && request.auth.token.email == 'shafiq.rehman31@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidEntity(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'slug', 'websiteUrl', 'tagline', 'jurisdictionFocus',
+          'status', 'monthlyTargetAed', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'slug', 'websiteUrl', 'tagline', 'jurisdictionFocus',
+          'status', 'monthlyTargetAed', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 64 && data.slug.matches('^[a-z0-9\\-]+$')
+        && data.websiteUrl is string && data.websiteUrl.size() >= 8 && data.websiteUrl.size() <= 200
+        && data.tagline is string && data.tagline.size() >= 2 && data.tagline.size() <= 180
+        && data.jurisdictionFocus is string && data.jurisdictionFocus.size() >= 2 && data.jurisdictionFocus.size() <= 120
+        && data.status in ['active', 'upcoming', 'archived']
+        && data.monthlyTargetAed is number && data.monthlyTargetAed >= 0 && data.monthlyTargetAed <= 100000000
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLead(data) {
+      return data.keys().hasAll([
+          'id', 'entityId', 'entityName', 'companyName', 'contactName', 'email', 'phone',
+          'stage', 'dealValueAed', 'jurisdiction', 'serviceType', 'sourceChannel',
+          'assignedToUid', 'assignedToName', 'department', 'priority', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'entityId', 'entityName', 'companyName', 'contactName', 'email', 'phone',
+          'stage', 'dealValueAed', 'jurisdiction', 'serviceType', 'sourceChannel',
+          'assignedToUid', 'assignedToName', 'department', 'priority', 'nextFollowUpAt', 'notes',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.entityId)
+        && data.entityName is string && data.entityName.size() >= 2 && data.entityName.size() <= 100
+        && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 140
+        && data.contactName is string && data.contactName.size() >= 1 && data.contactName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.phone is string && data.phone.size() >= 3 && data.phone.size() <= 40
+        && data.stage in ['new_lead', 'contacted', 'not_answered', 'call_back', 'lead_closed', 'lead_lost', 'new_inquiry', 'discovery_kyc', 'proposal_sent', 'license_processing', 'closed_won', 'closed_lost']
+        && data.dealValueAed is number && data.dealValueAed >= 0 && data.dealValueAed <= 100000000
+        && data.jurisdiction is string && data.jurisdiction.size() >= 2 && data.jurisdiction.size() <= 80
+        && data.serviceType is string && data.serviceType.size() >= 2 && data.serviceType.size() <= 120
+        && data.sourceChannel is string && data.sourceChannel.size() >= 2 && data.sourceChannel.size() <= 80
+        && isValidId(data.assignedToUid)
+        && data.assignedToName is string && data.assignedToName.size() >= 2 && data.assignedToName.size() <= 120
+        && data.department in ['Sales & Advisory', 'PRO & Government', 'Legal & Licensing', 'Accounting & Tax']
+        && data.priority in ['high', 'medium', 'low']
+        && (!data.keys().hasAny(['nextFollowUpAt']) || (data.nextFollowUpAt is string && data.nextFollowUpAt.size() <= 40))
+        && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 2000))
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocument(data) {
+      return data.keys().hasAll([
+          'id', 'leadId', 'companyName', 'entityId', 'title', 'category', 'status',
+          'storageProvider', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'leadId', 'companyName', 'entityId', 'title', 'category', 'status',
+          'storageProvider', 'storageUrl', 'expiryDate', 'verifiedByUid', 'notes',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.leadId)
+        && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 140
+        && isValidId(data.entityId)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.category in ['passport', 'emirates_id', 'visa_permit', 'trade_name', 'initial_approval', 'moa_aoa', 'ejari_lease', 'tax_vat', 'bank_kyc']
+        && data.status in ['missing', 'pending_review', 'verified', 'expiring_soon', 'rejected']
+        && data.storageProvider in ['google_drive', 'onedrive', 'dropbox', 'internal']
+        && (!data.keys().hasAny(['storageUrl']) || (data.storageUrl is string && data.storageUrl.size() <= 500))
+        && (!data.keys().hasAny(['expiryDate']) || (data.expiryDate is string && data.expiryDate.size() <= 40))
+        && (!data.keys().hasAny(['verifiedByUid']) || (data.verifiedByUid is string && data.verifiedByUid.size() <= 128))
+        && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 1000))
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAutomation(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'entityId', 'trigger', 'action', 'channel',
+          'delayHours', 'enabled', 'executionCount', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'entityId', 'trigger', 'action', 'channel',
+          'delayHours', 'templateText', 'enabled', 'executionCount', 'lastRunAt',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && isValidId(data.entityId)
+        && data.trigger in ['lead_created', 'stage_changed', 'doc_expiring', 'followup_overdue', 'deal_won']
+        && data.action in ['send_followup', 'push_alert', 'sync_accounting', 'provision_drive', 'assign_advisor']
+        && data.channel in ['email', 'whatsapp', 'push', 'webhook']
+        && data.delayHours is number && data.delayHours >= 0 && data.delayHours <= 720
+        && (!data.keys().hasAny(['templateText']) || (data.templateText is string && data.templateText.size() <= 1000))
+        && data.enabled is bool
+        && data.executionCount is number && data.executionCount >= 0 && data.executionCount <= 1000000
+        && (!data.keys().hasAny(['lastRunAt']) || (data.lastRunAt is string && data.lastRunAt.size() <= 40))
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFollowUp(data) {
+      return data.keys().hasAll([
+          'id', 'leadId', 'companyName', 'entityId', 'channel', 'subject',
+          'dueAt', 'status', 'automated', 'assignedToUid', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'leadId', 'companyName', 'entityId', 'channel', 'subject',
+          'dueAt', 'status', 'automated', 'assignedToUid', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.leadId)
+        && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 140
+        && isValidId(data.entityId)
+        && data.channel in ['email', 'whatsapp', 'call', 'meeting']
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 200
+        && data.dueAt is string && data.dueAt.size() >= 4 && data.dueAt.size() <= 40
+        && data.status in ['scheduled', 'sent', 'completed', 'overdue']
+        && data.automated is bool
+        && isValidId(data.assignedToUid)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIntegration(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'provider', 'category', 'entityScope', 'status',
+          'recordsSynced', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'provider', 'category', 'entityScope', 'status',
+          'endpointUrl', 'lastSyncAt', 'recordsSynced', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.provider in ['quickbooks', 'xero', 'zoho_books', 'google_drive', 'onedrive', 'dropbox', 'webhook']
+        && data.category in ['accounting', 'storage', 'webhook']
+        && data.entityScope is string && data.entityScope.size() >= 2 && data.entityScope.size() <= 64
+        && data.status in ['connected', 'disconnected', 'syncing', 'error']
+        && (!data.keys().hasAny(['endpointUrl']) || (data.endpointUrl is string && data.endpointUrl.size() <= 300))
+        && (!data.keys().hasAny(['lastSyncAt']) || (data.lastSyncAt is string && data.lastSyncAt.size() <= 40))
+        && data.recordsSynced is number && data.recordsSynced >= 0 && data.recordsSynced <= 10000000
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeamMember(data) {
+      return data.keys().hasAll([
+          'id', 'displayName', 'role', 'department', 'primaryEntityId',
+          'activeDealsCount', 'closedRevenueAed', 'conversionRatePct',
+          'avgResponseHours', 'docsVerifiedCount', 'active', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'displayName', 'role', 'department', 'primaryEntityId',
+          'activeDealsCount', 'closedRevenueAed', 'conversionRatePct',
+          'avgResponseHours', 'docsVerifiedCount', 'active', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120
+        && data.role in ['super_admin', 'entity_manager', 'sales_advisor', 'pro_officer', 'accountant', 'viewer']
+        && data.department in ['Sales & Advisory', 'PRO & Government', 'Legal & Licensing', 'Accounting & Tax', 'Executive']
+        && isValidId(data.primaryEntityId)
+        && data.activeDealsCount is number && data.activeDealsCount >= 0 && data.activeDealsCount <= 10000
+        && data.closedRevenueAed is number && data.closedRevenueAed >= 0 && data.closedRevenueAed <= 1000000000
+        && data.conversionRatePct is number && data.conversionRatePct >= 0 && data.conversionRatePct <= 100
+        && data.avgResponseHours is number && data.avgResponseHours >= 0 && data.avgResponseHours <= 1000
+        && data.docsVerifiedCount is number && data.docsVerifiedCount >= 0 && data.docsVerifiedCount <= 100000
+        && data.active is bool
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'department', 'pushEnabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'department', 'pushEnabled', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.role in ['super_admin', 'entity_manager', 'sales_advisor', 'pro_officer', 'accountant', 'viewer']
+        && data.department in ['Sales & Advisory', 'PRO & Government', 'Legal & Licensing', 'Accounting & Tax', 'Executive']
+        && data.pushEnabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'grantedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.grantedBy is string && data.grantedBy.size() >= 4 && data.grantedBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'recipientUid', 'title', 'message', 'type', 'entityId', 'read', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'recipientUid', 'title', 'message', 'type', 'entityId', 'read', 'ownerId', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.recipientUid)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && data.message is string && data.message.size() >= 2 && data.message.size() <= 400
+        && data.type in ['lead', 'document', 'automation', 'sync', 'system']
+        && isValidId(data.entityId)
+        && data.read is bool
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    match /entities/{entityId} {
+      allow get: if isValidId(entityId) && (isAdmin() || isOwner(existing().ownerId));
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(entityId)
+        && isValidEntity(incoming())
+        && incoming().id == entityId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(entityId)
+        && isValidEntity(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'websiteUrl', 'tagline', 'jurisdictionFocus', 'status', 'monthlyTargetAed', 'updatedAt']))
+        );
+      allow delete: if isValidId(entityId) && (isAdmin() || isOwner(existing().ownerId));
+    }
+
+    match /leads/{leadId} {
+      allow get: if isValidId(leadId) && (isAdmin() || isOwner(existing().ownerId) || isOwner(existing().assignedToUid));
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || existing().assignedToUid == request.auth.uid));
+      allow create: if isSignedIn()
+        && isValidId(leadId)
+        && isValidLead(incoming())
+        && incoming().id == leadId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/entities/$(incoming().entityId));
+      allow update: if isSignedIn()
+        && isValidId(leadId)
+        && isValidLead(incoming())
+        && incoming().id == existing().id
+        && incoming().entityId == existing().entityId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            (existing().stage != 'closed_won' && existing().stage != 'closed_lost' && existing().stage != 'lead_closed' && existing().stage != 'lead_lost') && (
+              (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'contactName', 'email', 'phone', 'stage', 'dealValueAed', 'jurisdiction', 'serviceType', 'assignedToUid', 'assignedToName', 'department', 'priority', 'nextFollowUpAt', 'notes', 'updatedAt'])) ||
+              (isOwner(existing().assignedToUid) && incoming().diff(existing()).affectedKeys().hasOnly(['stage', 'nextFollowUpAt', 'notes', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if isValidId(leadId) && (isAdmin() || isOwner(existing().ownerId));
+    }
+
+    match /documents/{docId} {
+      allow get: if isValidId(docId) && (isAdmin() || isOwner(existing().ownerId));
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(docId)
+        && isValidDocument(incoming())
+        && incoming().id == docId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/leads/$(incoming().leadId))
+        && exists(/databases/$(database)/documents/entities/$(incoming().entityId));
+      allow update: if isSignedIn()
+        && isValidId(docId)
+        && isValidDocument(incoming())
+        && incoming().id == existing().id
+        && incoming().leadId == existing().leadId
+        && incoming().entityId == existing().entityId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'status', 'storageProvider', 'storageUrl', 'expiryDate', 'verifiedByUid', 'notes', 'updatedAt']))
+        );
+      allow delete: if isValidId(docId) && (isAdmin() || isOwner(existing().ownerId));
+    }
+
+    match /automations/{ruleId} {
+      allow get: if isValidId(ruleId) && (isAdmin() || isOwner(existing().ownerId));
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(ruleId)
+        && isValidAutomation(incoming())
+        && incoming().id == ruleId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(ruleId)
+        && isValidAutomation(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'entityId', 'trigger', 'action', 'channel', 'delayHours', 'templateText', 'enabled', 'executionCount', 'lastRunAt', 'updatedAt']))
+        );
+      allow delete: if isValidId(ruleId) && (isAdmin() || isOwner(existing().ownerId));
+    }
+
+    match /followups/{followupId} {
+      allow get: if isValidId(followupId) && (isAdmin() || isOwner(existing().ownerId) || isOwner(existing().assignedToUid));
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || existing().assignedToUid == request.auth.uid));
+      allow create: if isSignedIn()
+        && isValidId(followupId)
+        && isValidFollowUp(incoming())
+        && incoming().id == followupId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/leads/$(incoming().leadId));
+      allow update: if isSignedIn()
+        && isValidId(followupId)
+        && isValidFollowUp(incoming())
+        && incoming().id == existing().id
+        && incoming().leadId == existing().leadId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().status != 'completed' && (
+              (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['channel', 'subject', 'dueAt', 'status', 'automated', 'assignedToUid', 'updatedAt'])) ||
+              (isOwner(existing().assignedToUid) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dueAt', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if isValidId(followupId) && (isAdmin() || isOwner(existing().ownerId));
+    }
+
+    match /integrations/{integrationId} {
+      allow get: if isValidId(integrationId) && (isAdmin() || isOwner(existing().ownerId));
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(integrationId)
+        && isValidIntegration(incoming())
+        && incoming().id == integrationId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(integrationId)
+        && isValidIntegration(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endpointUrl', 'lastSyncAt', 'recordsSynced', 'entityScope', 'updatedAt']))
+        );
+      allow delete: if isValidId(integrationId) && (isAdmin() || isOwner(existing().ownerId));
+    }
+
+    match /team_directory/{memberId} {
+      allow get: if isValidId(memberId) && (isAdmin() || isOwner(existing().ownerId));
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(memberId)
+        && isValidTeamMember(incoming())
+        && incoming().id == memberId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(memberId)
+        && isValidTeamMember(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'department', 'primaryEntityId', 'activeDealsCount', 'closedRevenueAed', 'conversionRatePct', 'avgResponseHours', 'docsVerifiedCount', 'updatedAt']))
+        );
+      allow delete: if isValidId(memberId) && isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserPrivate(incoming())
+        && incoming().uid == userId
+        && isOwner(userId)
+        && (incoming().role == 'viewer' || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserPrivate(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'pushEnabled', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create, update: if isAdmin()
+        && isValidId(userId)
+        && isValidAdminRecord(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time;
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && (isAdmin() || isOwner(existing().recipientUid) || isOwner(existing().ownerId));
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && (existing().recipientUid == request.auth.uid || existing().ownerId == request.auth.uid));
+      allow create: if isSignedIn()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().id == notificationId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().id == existing().id
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          ((isOwner(existing().recipientUid) || isOwner(existing().ownerId)) && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
+        );
+      allow delete: if isValidId(notificationId) && (isAdmin() || isOwner(existing().recipientUid) || isOwner(existing().ownerId));
+    }
+  }
+}
