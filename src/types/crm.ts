@@ -92,6 +92,8 @@ export interface BusinessEntity {
   jurisdictionFocus: string;
   status: EntityStatus;
   monthlyTargetAed: number;
+  memberUids?: string[];
+  memberEmails?: string[];
   ownerId: string;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
@@ -116,6 +118,8 @@ export interface Lead {
   priority: LeadPriority;
   nextFollowUpAt?: string;
   notes?: string;
+  memberUids?: string[];
+  memberEmails?: string[];
   ownerId: string;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
@@ -134,6 +138,7 @@ export interface ComplianceDocument {
   expiryDate?: string;
   verifiedByUid?: string;
   notes?: string;
+  memberUids?: string[];
   ownerId: string;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
@@ -148,9 +153,15 @@ export interface AutomationRule {
   channel: AutomationChannel;
   delayHours: number;
   templateText?: string;
+  targetStage?: string;
+  sourceFilter?: 'all' | 'google_ads' | 'organic';
+  targetAssigneeUid?: string;
+  targetAssigneeName?: string;
   enabled: boolean;
   executionCount: number;
   lastRunAt?: string;
+  memberUids?: string[];
+  memberEmails?: string[];
   ownerId: string;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
@@ -167,6 +178,7 @@ export interface FollowUpTask {
   status: FollowUpStatus;
   automated: boolean;
   assignedToUid: string;
+  memberUids?: string[];
   ownerId: string;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
@@ -182,6 +194,7 @@ export interface IntegrationConnection {
   endpointUrl?: string;
   lastSyncAt?: string;
   recordsSynced: number;
+  memberUids?: string[];
   ownerId: string;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
@@ -199,6 +212,7 @@ export interface TeamDirectoryMember {
   avgResponseHours: number;
   docsVerifiedCount: number;
   active: boolean;
+  memberUids?: string[];
   ownerId: string;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
@@ -210,7 +224,23 @@ export interface UserPrivateProfile {
   email: string;
   role: UserRole;
   department: TeamDepartmentName;
+  allowedEntityIds?: string[];
   pushEnabled: boolean;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export interface AccessGrant {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  department: TeamDepartmentName;
+  allowedEntityIds: string[];
+  status: 'invited' | 'active' | 'suspended';
+  userUid?: string;
+  adminUids?: string[];
+  ownerId: string;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
 }

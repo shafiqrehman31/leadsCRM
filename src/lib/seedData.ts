@@ -1,20 +1,50 @@
 import {
   collection,
+  deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
   serverTimestamp,
   setDoc,
-  where,
   writeBatch,
 } from 'firebase/firestore';
+import {
+  AccessGrant,
+  BusinessEntity,
+  TeamDepartmentName,
+  UserPrivateProfile,
+  UserRole,
+  sanitizeId,
+} from '../types/crm';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
   db,
   handleFirestoreError,
   OperationType,
 } from './firebase';
+
+function listsEqual(a?: string[], b?: string[]): boolean {
+  const arrA = Array.isArray(a) ? [...a].sort() : [];
+  const arrB = Array.isArray(b) ? [...b].sort() : [];
+  if (arrA.length !== arrB.length) return false;
+  return arrA.every((val, idx) => val === arrB[idx]);
+}
+
+function uniqueStrings(values: Array<string | undefined | null>, max = 30): string[] {
+  const seen = new Set<string>();
+  for (const v of values) {
+    if (typeof v === 'string') {
+      const trimmed = v.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+      }
+    }
+    if (seen.size >= max) break;
+  }
+  return Array.from(seen);
+}
 
 export async function ensureUserAndWorkspaceSeed(
   uid: string,
@@ -23,17 +53,18 @@ export async function ensureUserAndWorkspaceSeed(
 ): Promise<void> {
   const isBootAdmin = email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
 
-  // 1. Ensure private user profile exists
+  // 1. Ensure private user profile exists using direct document get (never blanket list)
   try {
     const userRef = doc(db, 'users', uid);
-    const existingUsers = await getDocs(query(collection(db, 'users'), where('uid', '==', uid), limit(1)));
-    if (existingUsers.empty) {
+    const userSnap = await getDoc(userRef);
+    if (!userSnap.exists()) {
       await setDoc(userRef, {
         uid,
         displayName: (displayName || email.split('@')[0] || 'Team Member').slice(0, 120),
         email: email.slice(0, 160),
         role: isBootAdmin ? 'super_admin' : 'viewer',
         department: isBootAdmin ? 'Executive' : 'Sales & Advisory',
+        allowedEntityIds: isBootAdmin ? ['all'] : [],
         pushEnabled: true,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -43,18 +74,24 @@ export async function ensureUserAndWorkspaceSeed(
     handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
   }
 
-  // 2. Check if entities already exist for this workspace
+  // Non-admin users never run initial workspace seeding (avoids overwriting owner-locked docs)
+  if (!isBootAdmin) return;
+
+  // 2. Check if entities already exist
   let hasEntities = false;
   try {
-    const entSnap = isBootAdmin
-      ? await getDocs(query(collection(db, 'entities'), limit(1)))
-      : await getDocs(query(collection(db, 'entities'), where('ownerId', '==', uid), limit(1)));
+    const entSnap = await getDocs(query(collection(db, 'entities'), limit(1)));
     hasEntities = !entSnap.empty;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'entities');
   }
 
   if (hasEntities) return;
+
+  const defaultMembers = {
+    memberUids: [uid],
+    memberEmails: [email.toLowerCase()],
+  };
 
   // 3. Seed entities first so parent existence checks in Firestore rules pass cleanly
   const entityBatch = writeBatch(db);
@@ -95,6 +132,7 @@ export async function ensureUserAndWorkspaceSeed(
   for (const ent of entities) {
     entityBatch.set(doc(db, 'entities', ent.id), {
       ...ent,
+      ...defaultMembers,
       ownerId: uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -275,6 +313,7 @@ export async function ensureUserAndWorkspaceSeed(
   for (const lead of leads) {
     leadsBatch.set(doc(db, 'leads', lead.id), {
       ...lead,
+      ...defaultMembers,
       ownerId: uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -287,151 +326,66 @@ export async function ensureUserAndWorkspaceSeed(
     handleFirestoreError(error, OperationType.WRITE, 'leads');
   }
 
-  // 5. Seed documents, automations, followups, integrations, team directory, notifications
+  // 5. Seed automations, followups, team directory, notifications
   const opsBatch = writeBatch(db);
-
-  const docs = [
-    {
-      id: 'doc_01',
-      leadId: 'lead_sb_01',
-      companyName: 'Al Noor Logistics LLC',
-      entityId: 'simply-biz',
-      title: 'DED Initial Approval Certificate',
-      category: 'initial_approval',
-      status: 'verified',
-      storageProvider: 'google_drive',
-      storageUrl: 'https://drive.google.com/drive/folders/uae-simplybiz-alnoor',
-      expiryDate: '2027-06-15',
-      verifiedByUid: uid,
-      notes: 'Verified against Dubai Economy portal.',
-    },
-    {
-      id: 'doc_02',
-      leadId: 'lead_sb_01',
-      companyName: 'Al Noor Logistics LLC',
-      entityId: 'simply-biz',
-      title: 'Ejari Office Tenancy Contract',
-      category: 'ejari_lease',
-      status: 'pending_review',
-      storageProvider: 'google_drive',
-      storageUrl: 'https://drive.google.com/drive/folders/uae-simplybiz-alnoor',
-      expiryDate: '2027-11-30',
-      notes: 'Awaiting landlord signature page upload.',
-    },
-    {
-      id: 'doc_03',
-      leadId: 'lead_sbn_01',
-      companyName: 'Oasis E-Commerce FZCO',
-      entityId: 'simplybiznest',
-      title: 'Shareholder Passport & Entry Stamp',
-      category: 'passport',
-      status: 'verified',
-      storageProvider: 'onedrive',
-      storageUrl: 'https://onedrive.live.com/simplybiznest-oasis',
-      expiryDate: '2030-04-12',
-      verifiedByUid: uid,
-      notes: 'High-resolution scan verified.',
-    },
-    {
-      id: 'doc_04',
-      leadId: 'lead_vz_01',
-      companyName: 'Meridian Capital Partners',
-      entityId: 'venturezone',
-      title: 'Notarized Memorandum of Association',
-      category: 'moa_aoa',
-      status: 'verified',
-      storageProvider: 'dropbox',
-      storageUrl: 'https://dropbox.com/home/VentureZone/MeridianCapital',
-      expiryDate: '2028-01-20',
-      verifiedByUid: uid,
-      notes: 'Dubai Courts e-notary seal confirmed.',
-    },
-    {
-      id: 'doc_05',
-      leadId: 'lead_vz_03',
-      companyName: 'Dune Hospitality Holdings',
-      entityId: 'venturezone',
-      title: 'Corporate Bank KYC Compliance Pack',
-      category: 'bank_kyc',
-      status: 'expiring_soon',
-      storageProvider: 'google_drive',
-      storageUrl: 'https://drive.google.com/drive/folders/venturezone-dune',
-      expiryDate: '2026-12-28',
-      notes: 'Annual UBO refresh required within 26 days.',
-    },
-    {
-      id: 'doc_06',
-      leadId: 'lead_sbn_02',
-      companyName: 'Cedar Advisory Group',
-      entityId: 'simplybiznest',
-      title: 'FTA Corporate Tax Registration',
-      category: 'tax_vat',
-      status: 'pending_review',
-      storageProvider: 'onedrive',
-      storageUrl: 'https://onedrive.live.com/simplybiznest-cedar',
-      expiryDate: '2027-12-31',
-      notes: 'TRN application queued with Accounting & Tax team.',
-    },
-  ];
-
-  for (const d of docs) {
-    opsBatch.set(doc(db, 'documents', d.id), {
-      ...d,
-      ownerId: uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  }
 
   const automations = [
     {
       id: 'auto_01',
-      name: 'Instant Website Lead Welcome Sequence',
+      name: 'Instant Website Lead Welcome Alert',
       entityId: 'simply-biz',
       trigger: 'lead_created',
       action: 'send_followup',
       channel: 'whatsapp',
       delayHours: 0,
-      templateText: 'Marhaba {{contactName}}, thank you for contacting Simply Biz regarding {{serviceType}}.',
+      targetStage: 'all',
+      sourceFilter: 'all',
+      templateText: 'Marhaba {{contactName}}, thank you for contacting {{website}} regarding {{companyName}}.',
       enabled: true,
       executionCount: 142,
       lastRunAt: '2026-12-02 01:40',
     },
     {
       id: 'auto_02',
-      name: 'KYC & Trade License Expiry Alert',
-      entityId: 'venturezone',
-      trigger: 'doc_expiring',
-      action: 'push_alert',
+      name: 'Call Back Follow-Up Scheduler',
+      entityId: 'all',
+      trigger: 'stage_changed',
+      action: 'send_followup',
       channel: 'push',
-      delayHours: 1,
-      templateText: 'Document expiring within 30 days for {{companyName}}. Assign PRO officer immediately.',
+      delayHours: 24,
+      targetStage: 'call_back',
+      sourceFilter: 'all',
+      templateText: 'Follow up with {{contactName}} ({{companyName}}) for {{website}} callback.',
       enabled: true,
       executionCount: 38,
       lastRunAt: '2026-12-01 18:15',
     },
     {
       id: 'auto_03',
-      name: 'Closed Won -> Xero & QuickBooks Sync',
+      name: 'Lead Closed -> Accounting Ledger Sync',
       entityId: 'simplybiznest',
       trigger: 'deal_won',
       action: 'sync_accounting',
       channel: 'webhook',
       delayHours: 0,
-      templateText: 'Automatically push closed deal invoice and VAT split to connected ledger.',
+      targetStage: 'lead_closed',
+      sourceFilter: 'all',
+      templateText: 'Sync closed deal {{companyName}} ({{dealValueAed}}) to connected accounting ledger.',
       enabled: true,
       executionCount: 64,
       lastRunAt: '2026-12-01 14:22',
     },
     {
       id: 'auto_04',
-      name: 'Auto-Provision Client Vault Folder',
+      name: 'VentureZone Google Ads Priority Alert',
       entityId: 'venturezone',
-      trigger: 'stage_changed',
-      action: 'provision_drive',
-      channel: 'webhook',
+      trigger: 'lead_created',
+      action: 'push_alert',
+      channel: 'push',
       delayHours: 0,
-      templateText: 'Create Google Drive / Dropbox compliance folder when deal enters Discovery & KYC.',
+      targetStage: 'all',
+      sourceFilter: 'google_ads',
+      templateText: 'High-priority Google Ads lead from {{contactName}} ({{companyName}}) on VentureZone UAE.',
       enabled: true,
       executionCount: 89,
       lastRunAt: '2026-12-02 00:50',
@@ -441,6 +395,7 @@ export async function ensureUserAndWorkspaceSeed(
   for (const rule of automations) {
     opsBatch.set(doc(db, 'automations', rule.id), {
       ...rule,
+      ...defaultMembers,
       ownerId: uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -489,117 +444,7 @@ export async function ensureUserAndWorkspaceSeed(
   for (const fu of followups) {
     opsBatch.set(doc(db, 'followups', fu.id), {
       ...fu,
-      ownerId: uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  }
-
-  const integrations = [
-    {
-      id: 'int_qb',
-      name: 'QuickBooks Online UAE',
-      provider: 'quickbooks',
-      category: 'accounting',
-      entityScope: 'simply-biz',
-      status: 'connected',
-      endpointUrl: '/api/sync/accounting',
-      lastSyncAt: '2026-12-02 01:30',
-      recordsSynced: 318,
-    },
-    {
-      id: 'int_xero',
-      name: 'Xero Multi-Entity Ledger',
-      provider: 'xero',
-      category: 'accounting',
-      entityScope: 'venturezone',
-      status: 'connected',
-      endpointUrl: '/api/sync/accounting',
-      lastSyncAt: '2026-12-02 01:12',
-      recordsSynced: 204,
-    },
-    {
-      id: 'int_zoho',
-      name: 'Zoho Books FTA VAT',
-      provider: 'zoho_books',
-      category: 'accounting',
-      entityScope: 'simplybiznest',
-      status: 'connected',
-      endpointUrl: '/api/sync/accounting',
-      lastSyncAt: '2026-12-01 22:45',
-      recordsSynced: 149,
-    },
-    {
-      id: 'int_gdrive',
-      name: 'Google Drive Compliance Vault',
-      provider: 'google_drive',
-      category: 'storage',
-      entityScope: 'all',
-      status: 'connected',
-      endpointUrl: '/api/sync/storage',
-      lastSyncAt: '2026-12-02 01:55',
-      recordsSynced: 942,
-    },
-    {
-      id: 'int_onedrive',
-      name: 'Microsoft OneDrive Business',
-      provider: 'onedrive',
-      category: 'storage',
-      entityScope: 'simplybiznest',
-      status: 'connected',
-      endpointUrl: '/api/sync/storage',
-      lastSyncAt: '2026-12-01 19:20',
-      recordsSynced: 410,
-    },
-    {
-      id: 'int_dropbox',
-      name: 'Dropbox Corporate Archive',
-      provider: 'dropbox',
-      category: 'storage',
-      entityScope: 'venturezone',
-      status: 'connected',
-      endpointUrl: '/api/sync/storage',
-      lastSyncAt: '2026-12-01 21:05',
-      recordsSynced: 276,
-    },
-    {
-      id: 'int_wh_sb',
-      name: 'Simply Biz Website Lead Webhook',
-      provider: 'webhook',
-      category: 'webhook',
-      entityScope: 'simply-biz',
-      status: 'connected',
-      endpointUrl: '/api/webhooks/leads/simply-biz',
-      lastSyncAt: '2026-12-02 01:40',
-      recordsSynced: 184,
-    },
-    {
-      id: 'int_wh_sbn',
-      name: 'SimplyBizNest Form Webhook',
-      provider: 'webhook',
-      category: 'webhook',
-      entityScope: 'simplybiznest',
-      status: 'connected',
-      endpointUrl: '/api/webhooks/leads/simplybiznest',
-      lastSyncAt: '2026-12-02 00:15',
-      recordsSynced: 129,
-    },
-    {
-      id: 'int_wh_vz',
-      name: 'VentureZone UAE Inquiry Webhook',
-      provider: 'webhook',
-      category: 'webhook',
-      entityScope: 'venturezone',
-      status: 'connected',
-      endpointUrl: '/api/webhooks/leads/venturezone',
-      lastSyncAt: '2026-12-02 01:50',
-      recordsSynced: 215,
-    },
-  ];
-
-  for (const integ of integrations) {
-    opsBatch.set(doc(db, 'integrations', integ.id), {
-      ...integ,
+      memberUids: [uid],
       ownerId: uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -646,37 +491,12 @@ export async function ensureUserAndWorkspaceSeed(
       docsVerifiedCount: 19,
       active: true,
     },
-    {
-      id: 'tm_layla_04',
-      displayName: 'Layla Al Suwaidi',
-      role: 'pro_officer',
-      department: 'PRO & Government',
-      primaryEntityId: 'simply-biz',
-      activeDealsCount: 16,
-      closedRevenueAed: 89000,
-      conversionRatePct: 52,
-      avgResponseHours: 0.9,
-      docsVerifiedCount: 74,
-      active: true,
-    },
-    {
-      id: 'tm_vikram_05',
-      displayName: 'Vikram Nair',
-      role: 'accountant',
-      department: 'Accounting & Tax',
-      primaryEntityId: 'simplybiznest',
-      activeDealsCount: 7,
-      closedRevenueAed: 78000,
-      conversionRatePct: 49,
-      avgResponseHours: 2.1,
-      docsVerifiedCount: 41,
-      active: true,
-    },
   ];
 
   for (const tm of teamMembers) {
     opsBatch.set(doc(db, 'team_directory', tm.id), {
       ...tm,
+      memberUids: [uid],
       ownerId: uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -687,7 +507,7 @@ export async function ensureUserAndWorkspaceSeed(
     id: 'notif_welcome_01',
     recipientUid: uid,
     title: 'Multi-Entity CRM Synchronized',
-    message: 'Simply Biz, SimplyBizNest, and VentureZone UAE pipelines and compliance vaults are live.',
+    message: 'Simply Biz, SimplyBizNest, and VentureZone UAE pipelines and automations are live.',
     type: 'system',
     entityId: 'venturezone',
     read: false,
@@ -700,4 +520,330 @@ export async function ensureUserAndWorkspaceSeed(
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'workspace_seed');
   }
+}
+
+/**
+ * Synchronizes memberUids and memberEmails across workspace collections
+ * based on /users, /admins, and /access_grants.
+ * Ensures users granted access (via Team UI or Firebase Console) immediately see data.
+ */
+export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmail: string): Promise<number> {
+  const [usersSnap, adminsSnap, grantsSnap, entitiesSnap, leadsSnap, autoSnap, fuSnap, teamSnap] =
+    await Promise.all([
+      getDocs(collection(db, 'users')),
+      getDocs(collection(db, 'admins')),
+      getDocs(collection(db, 'access_grants')),
+      getDocs(collection(db, 'entities')),
+      getDocs(collection(db, 'leads')),
+      getDocs(collection(db, 'automations')),
+      getDocs(collection(db, 'followups')),
+      getDocs(collection(db, 'team_directory')),
+    ]);
+
+  const usersByUid = new Map<string, UserPrivateProfile>();
+  const usersByEmail = new Map<string, UserPrivateProfile>();
+  usersSnap.forEach((d) => {
+    const u = d.data() as UserPrivateProfile;
+    usersByUid.set(u.uid, u);
+    if (u.email) usersByEmail.set(u.email.toLowerCase(), u);
+  });
+
+  const adminUidSet = new Set<string>([adminUid]);
+  adminsSnap.forEach((d) => adminUidSet.add(d.id));
+
+  const grants = grantsSnap.docs.map((d) => d.data() as AccessGrant);
+
+  // Promote any signed-in users matching an active/invited access_grant
+  const promotionWrites: Array<Promise<void>> = [];
+  for (const grant of grants) {
+    if (grant.status === 'suspended') continue;
+    const matchedUser = usersByEmail.get(grant.email.toLowerCase());
+    if (matchedUser) {
+      const needsUserUpdate =
+        matchedUser.role !== grant.role ||
+        matchedUser.department !== grant.department ||
+        !listsEqual(matchedUser.allowedEntityIds, grant.allowedEntityIds);
+      if (needsUserUpdate) {
+        matchedUser.role = grant.role;
+        matchedUser.department = grant.department;
+        matchedUser.allowedEntityIds = grant.allowedEntityIds;
+        promotionWrites.push(
+          setDoc(
+            doc(db, 'users', matchedUser.uid),
+            {
+              ...matchedUser,
+              role: grant.role,
+              department: grant.department,
+              allowedEntityIds: grant.allowedEntityIds,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        );
+      }
+      if (grant.status !== 'active' || grant.userUid !== matchedUser.uid) {
+        promotionWrites.push(
+          setDoc(
+            doc(db, 'access_grants', grant.id),
+            {
+              status: 'active',
+              userUid: matchedUser.uid,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        );
+      }
+      if (grant.role === 'super_admin' && !adminUidSet.has(matchedUser.uid)) {
+        adminUidSet.add(matchedUser.uid);
+        promotionWrites.push(
+          setDoc(doc(db, 'admins', matchedUser.uid), {
+            uid: matchedUser.uid,
+            grantedBy: adminUid,
+            createdAt: serverTimestamp(),
+          })
+        );
+      }
+    }
+  }
+  if (promotionWrites.length > 0) {
+    await Promise.all(promotionWrites);
+  }
+
+  // Build entity -> authorized UIDs & emails map
+  const allEntityDocs = entitiesSnap.docs.map((d) => d.data() as BusinessEntity);
+  const allEntityIds = allEntityDocs.map((e) => e.id);
+
+  const entityUids = new Map<string, Set<string>>();
+  const entityEmails = new Map<string, Set<string>>();
+  for (const entId of allEntityIds) {
+    entityUids.set(entId, new Set([adminUid]));
+    entityEmails.set(entId, new Set([adminEmail.toLowerCase()]));
+  }
+
+  const addMemberToEntities = (targetIds: string[], memberUid?: string, memberEmail?: string) => {
+    const resolvedIds = targetIds.includes('all') || targetIds.length === 0 ? allEntityIds : targetIds;
+    for (const entId of resolvedIds) {
+      if (!entityUids.has(entId)) continue;
+      if (memberUid) entityUids.get(entId)!.add(memberUid);
+      if (memberEmail) {
+        entityEmails.get(entId)!.add(memberEmail.toLowerCase());
+        entityEmails.get(entId)!.add(memberEmail);
+      }
+    }
+  };
+
+  // Include anyone in /admins
+  for (const aUid of adminUidSet) {
+    const u = usersByUid.get(aUid);
+    addMemberToEntities(['all'], aUid, u?.email);
+  }
+
+  // Include anyone in /users with an elevated role (or explicit allowedEntityIds)
+  for (const u of usersByUid.values()) {
+    const hasExplicitEntities = Array.isArray(u.allowedEntityIds) && u.allowedEntityIds.length > 0;
+    if (u.role !== 'viewer' || hasExplicitEntities) {
+      addMemberToEntities(u.allowedEntityIds || ['all'], u.uid, u.email);
+    }
+  }
+
+  // Include anyone in /access_grants unless suspended
+  for (const g of grants) {
+    if (g.status === 'suspended') continue;
+    const matchedUser = g.userUid ? usersByUid.get(g.userUid) : usersByEmail.get(g.email.toLowerCase());
+    addMemberToEntities(g.allowedEntityIds || ['all'], matchedUser?.uid || g.userUid, g.email);
+  }
+
+  // Global union of all active workspace UIDs/emails (for shared team_directory and 'all' automations)
+  const globalUids = new Set<string>([adminUid]);
+  const globalEmails = new Set<string>([adminEmail.toLowerCase()]);
+  for (const set of entityUids.values()) set.forEach((v) => globalUids.add(v));
+  for (const set of entityEmails.values()) set.forEach((v) => globalEmails.add(v));
+
+  const globalUidArr = uniqueStrings(Array.from(globalUids), 30);
+  const globalEmailArr = uniqueStrings(Array.from(globalEmails), 30);
+
+  let updatedDocs = 0;
+  let batch = writeBatch(db);
+  let opsInBatch = 0;
+
+  const queueUpdate = async (ref: ReturnType<typeof doc>, data: Record<string, unknown>) => {
+    batch.update(ref, { ...data, updatedAt: serverTimestamp() });
+    opsInBatch += 1;
+    updatedDocs += 1;
+    if (opsInBatch >= 400) {
+      await batch.commit();
+      batch = writeBatch(db);
+      opsInBatch = 0;
+    }
+  };
+
+  for (const d of entitiesSnap.docs) {
+    const data = d.data() as BusinessEntity;
+    const nextUids = uniqueStrings(Array.from(entityUids.get(data.id) || globalUids), 30);
+    const nextEmails = uniqueStrings(Array.from(entityEmails.get(data.id) || globalEmails), 30);
+    if (!listsEqual(data.memberUids, nextUids) || !listsEqual(data.memberEmails, nextEmails)) {
+      await queueUpdate(d.ref, { memberUids: nextUids, memberEmails: nextEmails });
+    }
+  }
+
+  for (const d of leadsSnap.docs) {
+    const data = d.data() as { entityId: string; memberUids?: string[]; memberEmails?: string[] };
+    const nextUids = uniqueStrings(Array.from(entityUids.get(data.entityId) || globalUids), 30);
+    const nextEmails = uniqueStrings(Array.from(entityEmails.get(data.entityId) || globalEmails), 30);
+    if (!listsEqual(data.memberUids, nextUids) || !listsEqual(data.memberEmails, nextEmails)) {
+      await queueUpdate(d.ref, { memberUids: nextUids, memberEmails: nextEmails });
+    }
+  }
+
+  for (const d of autoSnap.docs) {
+    const data = d.data() as { entityId: string; memberUids?: string[]; memberEmails?: string[] };
+    const nextUids =
+      data.entityId === 'all'
+        ? globalUidArr
+        : uniqueStrings(Array.from(entityUids.get(data.entityId) || globalUids), 30);
+    const nextEmails =
+      data.entityId === 'all'
+        ? globalEmailArr
+        : uniqueStrings(Array.from(entityEmails.get(data.entityId) || globalEmails), 30);
+    if (!listsEqual(data.memberUids, nextUids) || !listsEqual(data.memberEmails, nextEmails)) {
+      await queueUpdate(d.ref, { memberUids: nextUids, memberEmails: nextEmails });
+    }
+  }
+
+  for (const d of fuSnap.docs) {
+    const data = d.data() as { entityId: string; memberUids?: string[] };
+    const nextUids = uniqueStrings(Array.from(entityUids.get(data.entityId) || globalUids), 30);
+    if (!listsEqual(data.memberUids, nextUids)) {
+      await queueUpdate(d.ref, { memberUids: nextUids });
+    }
+  }
+
+  for (const d of teamSnap.docs) {
+    const data = d.data() as { memberUids?: string[] };
+    if (!listsEqual(data.memberUids, globalUidArr)) {
+      await queueUpdate(d.ref, { memberUids: globalUidArr });
+    }
+  }
+
+  if (opsInBatch > 0) {
+    await batch.commit();
+  }
+
+  return updatedDocs;
+}
+
+export async function saveUserAccessGrant(params: {
+  adminUid: string;
+  adminEmail: string;
+  targetEmail: string;
+  displayName: string;
+  role: UserRole;
+  department: TeamDepartmentName;
+  allowedEntityIds: string[];
+  status: 'invited' | 'active' | 'suspended';
+  existingUserUid?: string;
+}): Promise<void> {
+  const cleanEmail = params.targetEmail.trim().toLowerCase();
+  const grantId = `grant_${sanitizeId(cleanEmail)}`;
+  const normalizedEntities =
+    params.role === 'super_admin' || params.allowedEntityIds.length === 0
+      ? ['all']
+      : params.allowedEntityIds;
+
+  // Check if a signed-in user exists with this email
+  let resolvedUid = params.existingUserUid || '';
+  if (!resolvedUid) {
+    const usersSnap = await getDocs(collection(db, 'users'));
+    usersSnap.forEach((d) => {
+      const u = d.data() as UserPrivateProfile;
+      if (u.email.toLowerCase() === cleanEmail) {
+        resolvedUid = u.uid;
+      }
+    });
+  }
+
+  const grantStatus =
+    params.status === 'suspended'
+      ? 'suspended'
+      : resolvedUid
+      ? 'active'
+      : 'invited';
+
+  const existingGrant = await getDoc(doc(db, 'access_grants', grantId));
+  await setDoc(
+    doc(db, 'access_grants', grantId),
+    {
+      id: grantId,
+      email: cleanEmail,
+      displayName: (params.displayName.trim() || cleanEmail.split('@')[0]).slice(0, 120),
+      role: params.role,
+      department: params.department,
+      allowedEntityIds: normalizedEntities,
+      status: grantStatus,
+      ...(resolvedUid ? { userUid: resolvedUid } : {}),
+      adminUids: [params.adminUid],
+      ownerId: existingGrant.exists() ? existingGrant.data().ownerId : params.adminUid,
+      createdAt: existingGrant.exists() ? existingGrant.data().createdAt : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  if (resolvedUid) {
+    const effectiveRole = grantStatus === 'suspended' ? 'viewer' : params.role;
+    const effectiveEntities = grantStatus === 'suspended' ? [] : normalizedEntities;
+    await setDoc(
+      doc(db, 'users', resolvedUid),
+      {
+        role: effectiveRole,
+        department: params.department,
+        allowedEntityIds: effectiveEntities,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    const adminRef = doc(db, 'admins', resolvedUid);
+    if (effectiveRole === 'super_admin' && grantStatus !== 'suspended') {
+      await setDoc(adminRef, {
+        uid: resolvedUid,
+        grantedBy: params.adminUid,
+        createdAt: serverTimestamp(),
+      });
+    } else if (resolvedUid !== params.adminUid) {
+      const existingAdm = await getDoc(adminRef);
+      if (existingAdm.exists()) {
+        await deleteDoc(adminRef);
+      }
+    }
+
+    // Add to team_directory so they appear in Lead Owner / Advisor assignment dropdowns
+    const tmId = `tm_${sanitizeId(resolvedUid)}`;
+    const existingTm = await getDoc(doc(db, 'team_directory', tmId));
+    await setDoc(
+      doc(db, 'team_directory', tmId),
+      {
+        id: tmId,
+        displayName: (params.displayName.trim() || cleanEmail.split('@')[0]).slice(0, 120),
+        role: effectiveRole,
+        department: params.department,
+        primaryEntityId:
+          normalizedEntities[0] && normalizedEntities[0] !== 'all' ? normalizedEntities[0] : 'venturezone',
+        activeDealsCount: existingTm.exists() ? existingTm.data().activeDealsCount || 0 : 0,
+        closedRevenueAed: existingTm.exists() ? existingTm.data().closedRevenueAed || 0 : 0,
+        conversionRatePct: existingTm.exists() ? existingTm.data().conversionRatePct || 0 : 0,
+        avgResponseHours: existingTm.exists() ? existingTm.data().avgResponseHours || 1 : 1,
+        docsVerifiedCount: existingTm.exists() ? existingTm.data().docsVerifiedCount || 0 : 0,
+        active: grantStatus !== 'suspended',
+        memberUids: [params.adminUid, resolvedUid],
+        ownerId: existingTm.exists() ? existingTm.data().ownerId : params.adminUid,
+        createdAt: existingTm.exists() ? existingTm.data().createdAt : serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
+
+  await syncWorkspaceAccessPermissions(params.adminUid, params.adminEmail);
 }

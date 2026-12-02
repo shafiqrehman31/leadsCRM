@@ -4,12 +4,14 @@ import {
   Download,
   Globe,
   Kanban,
+  Shield,
   X,
+  Zap,
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { BusinessEntity } from '../types/crm';
 
-export type NavSection = 'pipeline' | 'summary' | 'forms';
+export type NavSection = 'pipeline' | 'summary' | 'forms' | 'automations' | 'team';
 
 interface SidebarProps {
   activeSection: NavSection;
@@ -29,6 +31,8 @@ const NAV_ITEMS: Array<{
   { id: 'pipeline', label: 'Pipeline', icon: Kanban },
   { id: 'summary', label: 'Websites Summary', icon: BarChart3 },
   { id: 'forms', label: 'Website Forms & Ads', icon: Globe },
+  { id: 'automations', label: 'Automations', icon: Zap },
+  { id: 'team', label: 'Team & Roles', icon: Shield },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({

@@ -27,12 +27,42 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email == 'shafiq.rehman31@gmail.com';
     }
 
+    function getUserRole() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : 'viewer';
+    }
+
     function isAdmin() {
-      return isBootstrappedAdmin() || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+      return isBootstrappedAdmin()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+        || (isSignedIn() && getUserRole() == 'super_admin');
+    }
+
+    function isManagerOrAdmin() {
+      return isAdmin() || (isSignedIn() && getUserRole() == 'entity_manager');
+    }
+
+    function canWriteLeadRole() {
+      return isAdmin() || (isSignedIn() && getUserRole() in ['entity_manager', 'sales_advisor', 'pro_officer']);
     }
 
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBoundedStringList(arr, maxItems, maxItemLen) {
+      return arr is list
+        && arr.size() <= maxItems
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= maxItemLen));
+    }
+
+    function isWorkspaceMember(data) {
+      return isSignedIn() && (
+        data.ownerId == request.auth.uid
+        || (data.keys().hasAny(['memberUids']) && data.memberUids is list && request.auth.uid in data.memberUids)
+        || (data.keys().hasAny(['memberEmails']) && data.memberEmails is list && ('email' in request.auth.token) && request.auth.token.email is string && request.auth.token.email in data.memberEmails)
+      );
     }
 
     // --- Validation Blueprints ---
@@ -43,7 +73,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'name', 'slug', 'websiteUrl', 'tagline', 'jurisdictionFocus',
-          'status', 'monthlyTargetAed', 'ownerId', 'createdAt', 'updatedAt'
+          'status', 'monthlyTargetAed', 'memberUids', 'memberEmails', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
@@ -53,6 +83,8 @@ service cloud.firestore {
         && data.jurisdictionFocus is string && data.jurisdictionFocus.size() >= 2 && data.jurisdictionFocus.size() <= 120
         && data.status in ['active', 'upcoming', 'archived']
         && data.monthlyTargetAed is number && data.monthlyTargetAed >= 0 && data.monthlyTargetAed <= 100000000
+        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
+        && (!data.keys().hasAny(['memberEmails']) || isBoundedStringList(data.memberEmails, 30, 160))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -68,7 +100,7 @@ service cloud.firestore {
           'id', 'entityId', 'entityName', 'companyName', 'contactName', 'email', 'phone',
           'stage', 'dealValueAed', 'jurisdiction', 'serviceType', 'sourceChannel',
           'assignedToUid', 'assignedToName', 'department', 'priority', 'nextFollowUpAt', 'notes',
-          'ownerId', 'createdAt', 'updatedAt'
+          'memberUids', 'memberEmails', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.entityId)
@@ -88,6 +120,8 @@ service cloud.firestore {
         && data.priority in ['high', 'medium', 'low']
         && (!data.keys().hasAny(['nextFollowUpAt']) || (data.nextFollowUpAt is string && data.nextFollowUpAt.size() <= 40))
         && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 2000))
+        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
+        && (!data.keys().hasAny(['memberEmails']) || isBoundedStringList(data.memberEmails, 30, 160))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -101,7 +135,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'leadId', 'companyName', 'entityId', 'title', 'category', 'status',
           'storageProvider', 'storageUrl', 'expiryDate', 'verifiedByUid', 'notes',
-          'ownerId', 'createdAt', 'updatedAt'
+          'memberUids', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.leadId)
@@ -115,6 +149,7 @@ service cloud.firestore {
         && (!data.keys().hasAny(['expiryDate']) || (data.expiryDate is string && data.expiryDate.size() <= 40))
         && (!data.keys().hasAny(['verifiedByUid']) || (data.verifiedByUid is string && data.verifiedByUid.size() <= 128))
         && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 1000))
+        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -127,7 +162,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'name', 'entityId', 'trigger', 'action', 'channel',
-          'delayHours', 'templateText', 'enabled', 'executionCount', 'lastRunAt',
+          'delayHours', 'templateText', 'targetStage', 'sourceFilter', 'targetAssigneeUid', 'targetAssigneeName',
+          'enabled', 'executionCount', 'lastRunAt', 'memberUids', 'memberEmails',
           'ownerId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -138,9 +174,15 @@ service cloud.firestore {
         && data.channel in ['email', 'whatsapp', 'push', 'webhook']
         && data.delayHours is number && data.delayHours >= 0 && data.delayHours <= 720
         && (!data.keys().hasAny(['templateText']) || (data.templateText is string && data.templateText.size() <= 1000))
+        && (!data.keys().hasAny(['targetStage']) || (data.targetStage is string && data.targetStage.size() <= 40))
+        && (!data.keys().hasAny(['sourceFilter']) || data.sourceFilter in ['all', 'google_ads', 'organic'])
+        && (!data.keys().hasAny(['targetAssigneeUid']) || (data.targetAssigneeUid is string && data.targetAssigneeUid.size() <= 128))
+        && (!data.keys().hasAny(['targetAssigneeName']) || (data.targetAssigneeName is string && data.targetAssigneeName.size() <= 120))
         && data.enabled is bool
         && data.executionCount is number && data.executionCount >= 0 && data.executionCount <= 1000000
         && (!data.keys().hasAny(['lastRunAt']) || (data.lastRunAt is string && data.lastRunAt.size() <= 40))
+        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
+        && (!data.keys().hasAny(['memberEmails']) || isBoundedStringList(data.memberEmails, 30, 160))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -153,7 +195,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'leadId', 'companyName', 'entityId', 'channel', 'subject',
-          'dueAt', 'status', 'automated', 'assignedToUid', 'ownerId', 'createdAt', 'updatedAt'
+          'dueAt', 'status', 'automated', 'assignedToUid', 'memberUids', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.leadId)
@@ -165,6 +207,7 @@ service cloud.firestore {
         && data.status in ['scheduled', 'sent', 'completed', 'overdue']
         && data.automated is bool
         && isValidId(data.assignedToUid)
+        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -177,7 +220,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'name', 'provider', 'category', 'entityScope', 'status',
-          'endpointUrl', 'lastSyncAt', 'recordsSynced', 'ownerId', 'createdAt', 'updatedAt'
+          'endpointUrl', 'lastSyncAt', 'recordsSynced', 'memberUids', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
@@ -188,6 +231,7 @@ service cloud.firestore {
         && (!data.keys().hasAny(['endpointUrl']) || (data.endpointUrl is string && data.endpointUrl.size() <= 300))
         && (!data.keys().hasAny(['lastSyncAt']) || (data.lastSyncAt is string && data.lastSyncAt.size() <= 40))
         && data.recordsSynced is number && data.recordsSynced >= 0 && data.recordsSynced <= 10000000
+        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -202,7 +246,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'displayName', 'role', 'department', 'primaryEntityId',
           'activeDealsCount', 'closedRevenueAed', 'conversionRatePct',
-          'avgResponseHours', 'docsVerifiedCount', 'active', 'ownerId', 'createdAt', 'updatedAt'
+          'avgResponseHours', 'docsVerifiedCount', 'active', 'memberUids', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120
@@ -215,6 +259,7 @@ service cloud.firestore {
         && data.avgResponseHours is number && data.avgResponseHours >= 0 && data.avgResponseHours <= 1000
         && data.docsVerifiedCount is number && data.docsVerifiedCount >= 0 && data.docsVerifiedCount <= 100000
         && data.active is bool
+        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -222,13 +267,31 @@ service cloud.firestore {
 
     function isValidUserPrivate(data) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'department', 'pushEnabled', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'department', 'pushEnabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'department', 'allowedEntityIds', 'pushEnabled', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && data.role in ['super_admin', 'entity_manager', 'sales_advisor', 'pro_officer', 'accountant', 'viewer']
         && data.department in ['Sales & Advisory', 'PRO & Government', 'Legal & Licensing', 'Accounting & Tax', 'Executive']
+        && (!data.keys().hasAny(['allowedEntityIds']) || isBoundedStringList(data.allowedEntityIds, 10, 64))
         && data.pushEnabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccessGrant(data) {
+      return data.keys().hasAll(['id', 'email', 'displayName', 'role', 'department', 'allowedEntityIds', 'status', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'email', 'displayName', 'role', 'department', 'allowedEntityIds', 'status', 'userUid', 'adminUids', 'ownerId', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['super_admin', 'entity_manager', 'sales_advisor', 'pro_officer', 'accountant', 'viewer']
+        && data.department in ['Sales & Advisory', 'PRO & Government', 'Legal & Licensing', 'Accounting & Tax', 'Executive']
+        && isBoundedStringList(data.allowedEntityIds, 10, 64)
+        && data.status in ['invited', 'active', 'suspended']
+        && (!data.keys().hasAny(['userUid']) || (data.userUid is string && data.userUid.size() <= 128))
+        && (!data.keys().hasAny(['adminUids']) || isBoundedStringList(data.adminUids, 30, 128))
+        && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -262,15 +325,16 @@ service cloud.firestore {
     }
 
     match /entities/{entityId} {
-      allow get: if isValidId(entityId) && (isAdmin() || isOwner(existing().ownerId));
-      allow list: if isBootstrappedAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+      allow get: if isValidId(entityId) && (isAdmin() || isWorkspaceMember(existing()));
+      allow list: if isBootstrappedAdmin() || isWorkspaceMember(existing());
       allow create: if isSignedIn()
         && isValidId(entityId)
         && isValidEntity(incoming())
         && incoming().id == entityId
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isManagerOrAdmin();
       allow update: if isSignedIn()
         && isValidId(entityId)
         && isValidEntity(incoming())
@@ -280,14 +344,14 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'websiteUrl', 'tagline', 'jurisdictionFocus', 'status', 'monthlyTargetAed', 'updatedAt']))
+          (isManagerOrAdmin() && isWorkspaceMember(existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'websiteUrl', 'tagline', 'jurisdictionFocus', 'status', 'monthlyTargetAed', 'updatedAt']))
         );
-      allow delete: if isValidId(entityId) && (isAdmin() || isOwner(existing().ownerId));
+      allow delete: if isValidId(entityId) && isAdmin();
     }
 
     match /leads/{leadId} {
-      allow get: if isValidId(leadId) && (isAdmin() || isOwner(existing().ownerId) || isOwner(existing().assignedToUid));
-      allow list: if isBootstrappedAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || existing().assignedToUid == request.auth.uid));
+      allow get: if isValidId(leadId) && (isAdmin() || isOwner(existing().assignedToUid) || isWorkspaceMember(existing()));
+      allow list: if isBootstrappedAdmin() || isWorkspaceMember(existing()) || (isSignedIn() && existing().assignedToUid == request.auth.uid);
       allow create: if isSignedIn()
         && isValidId(leadId)
         && isValidLead(incoming())
@@ -295,7 +359,8 @@ service cloud.firestore {
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/entities/$(incoming().entityId));
+        && exists(/databases/$(database)/documents/entities/$(incoming().entityId))
+        && canWriteLeadRole();
       allow update: if isSignedIn()
         && isValidId(leadId)
         && isValidLead(incoming())
@@ -307,18 +372,22 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
-            (existing().stage != 'closed_won' && existing().stage != 'closed_lost' && existing().stage != 'lead_closed' && existing().stage != 'lead_lost') && (
-              (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'contactName', 'email', 'phone', 'stage', 'dealValueAed', 'jurisdiction', 'serviceType', 'assignedToUid', 'assignedToName', 'department', 'priority', 'nextFollowUpAt', 'notes', 'updatedAt'])) ||
-              (isOwner(existing().assignedToUid) && incoming().diff(existing()).affectedKeys().hasOnly(['stage', 'nextFollowUpAt', 'notes', 'updatedAt']))
-            )
+            isManagerOrAdmin() && isWorkspaceMember(existing()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'contactName', 'email', 'phone', 'stage', 'dealValueAed', 'jurisdiction', 'serviceType', 'assignedToUid', 'assignedToName', 'department', 'priority', 'nextFollowUpAt', 'notes', 'updatedAt'])
+          ) ||
+          (
+            (existing().stage != 'closed_won' && existing().stage != 'closed_lost' && existing().stage != 'lead_closed' && existing().stage != 'lead_lost') &&
+            canWriteLeadRole() &&
+            (isWorkspaceMember(existing()) || isOwner(existing().assignedToUid)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'contactName', 'email', 'phone', 'stage', 'dealValueAed', 'jurisdiction', 'serviceType', 'assignedToUid', 'assignedToName', 'department', 'priority', 'nextFollowUpAt', 'notes', 'updatedAt'])
           )
         );
       allow delete: if isValidId(leadId) && (isAdmin() || isOwner(existing().ownerId));
     }
 
     match /documents/{docId} {
-      allow get: if isValidId(docId) && (isAdmin() || isOwner(existing().ownerId));
-      allow list: if isBootstrappedAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+      allow get: if isValidId(docId) && (isAdmin() || isWorkspaceMember(existing()));
+      allow list: if isBootstrappedAdmin() || isWorkspaceMember(existing());
       allow create: if isSignedIn()
         && isValidId(docId)
         && isValidDocument(incoming())
@@ -339,21 +408,22 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'status', 'storageProvider', 'storageUrl', 'expiryDate', 'verifiedByUid', 'notes', 'updatedAt']))
+          (isWorkspaceMember(existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'status', 'storageProvider', 'storageUrl', 'expiryDate', 'verifiedByUid', 'notes', 'updatedAt']))
         );
       allow delete: if isValidId(docId) && (isAdmin() || isOwner(existing().ownerId));
     }
 
     match /automations/{ruleId} {
-      allow get: if isValidId(ruleId) && (isAdmin() || isOwner(existing().ownerId));
-      allow list: if isBootstrappedAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+      allow get: if isValidId(ruleId) && (isAdmin() || isWorkspaceMember(existing()));
+      allow list: if isBootstrappedAdmin() || isWorkspaceMember(existing());
       allow create: if isSignedIn()
         && isValidId(ruleId)
         && isValidAutomation(incoming())
         && incoming().id == ruleId
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isManagerOrAdmin();
       allow update: if isSignedIn()
         && isValidId(ruleId)
         && isValidAutomation(incoming())
@@ -363,14 +433,15 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'entityId', 'trigger', 'action', 'channel', 'delayHours', 'templateText', 'enabled', 'executionCount', 'lastRunAt', 'updatedAt']))
+          (isManagerOrAdmin() && isWorkspaceMember(existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'entityId', 'trigger', 'action', 'channel', 'delayHours', 'templateText', 'targetStage', 'sourceFilter', 'targetAssigneeUid', 'targetAssigneeName', 'enabled', 'executionCount', 'lastRunAt', 'updatedAt'])) ||
+          (canWriteLeadRole() && isWorkspaceMember(existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['executionCount', 'lastRunAt', 'updatedAt']))
         );
-      allow delete: if isValidId(ruleId) && (isAdmin() || isOwner(existing().ownerId));
+      allow delete: if isValidId(ruleId) && isManagerOrAdmin();
     }
 
     match /followups/{followupId} {
-      allow get: if isValidId(followupId) && (isAdmin() || isOwner(existing().ownerId) || isOwner(existing().assignedToUid));
-      allow list: if isBootstrappedAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || existing().assignedToUid == request.auth.uid));
+      allow get: if isValidId(followupId) && (isAdmin() || isWorkspaceMember(existing()) || isOwner(existing().assignedToUid));
+      allow list: if isBootstrappedAdmin() || isWorkspaceMember(existing()) || (isSignedIn() && existing().assignedToUid == request.auth.uid);
       allow create: if isSignedIn()
         && isValidId(followupId)
         && isValidFollowUp(incoming())
@@ -378,7 +449,8 @@ service cloud.firestore {
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/leads/$(incoming().leadId));
+        && exists(/databases/$(database)/documents/leads/$(incoming().leadId))
+        && canWriteLeadRole();
       allow update: if isSignedIn()
         && isValidId(followupId)
         && isValidFollowUp(incoming())
@@ -390,8 +462,8 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
-            existing().status != 'completed' && (
-              (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['channel', 'subject', 'dueAt', 'status', 'automated', 'assignedToUid', 'updatedAt'])) ||
+            existing().status != 'completed' && canWriteLeadRole() && (
+              (isWorkspaceMember(existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['channel', 'subject', 'dueAt', 'status', 'automated', 'assignedToUid', 'updatedAt'])) ||
               (isOwner(existing().assignedToUid) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dueAt', 'updatedAt']))
             )
           )
@@ -400,15 +472,16 @@ service cloud.firestore {
     }
 
     match /integrations/{integrationId} {
-      allow get: if isValidId(integrationId) && (isAdmin() || isOwner(existing().ownerId));
-      allow list: if isBootstrappedAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+      allow get: if isValidId(integrationId) && (isAdmin() || isWorkspaceMember(existing()));
+      allow list: if isBootstrappedAdmin() || isWorkspaceMember(existing());
       allow create: if isSignedIn()
         && isValidId(integrationId)
         && isValidIntegration(incoming())
         && incoming().id == integrationId
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isManagerOrAdmin();
       allow update: if isSignedIn()
         && isValidId(integrationId)
         && isValidIntegration(incoming())
@@ -418,21 +491,22 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endpointUrl', 'lastSyncAt', 'recordsSynced', 'entityScope', 'updatedAt']))
+          (isManagerOrAdmin() && isWorkspaceMember(existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endpointUrl', 'lastSyncAt', 'recordsSynced', 'entityScope', 'updatedAt']))
         );
-      allow delete: if isValidId(integrationId) && (isAdmin() || isOwner(existing().ownerId));
+      allow delete: if isValidId(integrationId) && isAdmin();
     }
 
     match /team_directory/{memberId} {
-      allow get: if isValidId(memberId) && (isAdmin() || isOwner(existing().ownerId));
-      allow list: if isBootstrappedAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+      allow get: if isValidId(memberId) && (isAdmin() || isWorkspaceMember(existing()));
+      allow list: if isBootstrappedAdmin() || isWorkspaceMember(existing());
       allow create: if isSignedIn()
         && isValidId(memberId)
         && isValidTeamMember(incoming())
         && incoming().id == memberId
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isAdmin();
       allow update: if isSignedIn()
         && isValidId(memberId)
         && isValidTeamMember(incoming())
@@ -440,10 +514,7 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'department', 'primaryEntityId', 'activeDealsCount', 'closedRevenueAed', 'conversionRatePct', 'avgResponseHours', 'docsVerifiedCount', 'updatedAt']))
-        );
+        && isAdmin();
       allow delete: if isValidId(memberId) && isAdmin();
     }
 
@@ -454,7 +525,7 @@ service cloud.firestore {
         && isValidId(userId)
         && isValidUserPrivate(incoming())
         && incoming().uid == userId
-        && isOwner(userId)
+        && (isOwner(userId) || isAdmin())
         && (incoming().role == 'viewer' || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -469,6 +540,33 @@ service cloud.firestore {
           (isOwner(userId) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'pushEnabled', 'updatedAt']))
         );
       allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /access_grants/{grantId} {
+      allow get: if isValidId(grantId) && (isAdmin() || (isSignedIn() && ('email' in request.auth.token) && request.auth.token.email is string && existing().email == request.auth.token.email));
+      allow list: if isBootstrappedAdmin()
+        || (isSignedIn() && (
+          existing().ownerId == request.auth.uid
+          || (existing().keys().hasAny(['adminUids']) && existing().adminUids is list && request.auth.uid in existing().adminUids)
+          || (('email' in request.auth.token) && request.auth.token.email is string && existing().email == request.auth.token.email)
+        ));
+      allow create: if isSignedIn()
+        && isValidId(grantId)
+        && isValidAccessGrant(incoming())
+        && incoming().id == grantId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(grantId)
+        && isValidAccessGrant(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isValidId(grantId) && isAdmin();
     }
 
     match /admins/{userId} {

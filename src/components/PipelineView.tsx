@@ -11,8 +11,10 @@ import {
   X,
 } from 'lucide-react';
 import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { runMatchingAutomations } from '../lib/automationEngine';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
+  AutomationRule,
   BusinessEntity,
   FIELD_LIMITS,
   Lead,
@@ -27,6 +29,7 @@ import {
 interface PipelineViewProps {
   entities: BusinessEntity[];
   leads: Lead[];
+  automations: AutomationRule[];
   teamMembers: TeamDirectoryMember[];
   selectedEntityId: string;
   onSelectEntity: (entityId: string) => void;
@@ -36,7 +39,7 @@ interface PipelineViewProps {
   isAdmin: boolean;
   openCreateModalSignal: number;
   initialSourceFilter?: 'all' | 'google_ads' | 'organic';
-  onNotify: (params: { title: string; message: string; type: 'lead'; entityId: string }) => void;
+  onNotify: (params: { title: string; message: string; type: 'lead' | 'automation' | 'sync'; entityId: string }) => void;
 }
 
 function getWebsiteHost(entity?: BusinessEntity, fallbackSlug?: string): string {
@@ -92,6 +95,7 @@ function parseLeadReference(lead: Lead, entities: BusinessEntity[]): {
 export const PipelineView: React.FC<PipelineViewProps> = ({
   entities,
   leads,
+  automations,
   teamMembers,
   selectedEntityId,
   onSelectEntity,
@@ -207,14 +211,23 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
         stage: nextStage,
         updatedAt: serverTimestamp(),
       });
+      const updatedLead: Lead = { ...lead, stage: nextStage };
       if (activeLead?.id === lead.id) {
-        setActiveLead({ ...lead, stage: nextStage });
+        setActiveLead(updatedLead);
       }
       onNotify({
         title: `Moved: ${lead.companyName}`,
         message: `Stage -> ${PIPELINE_STAGES.find((s) => s.id === nextStage)?.label || nextStage}`,
         type: 'lead',
         entityId: lead.entityId,
+      });
+      runMatchingAutomations({
+        trigger: 'stage_changed',
+        lead: updatedLead,
+        automations,
+        entities,
+        actorUid: userUid,
+        onNotify,
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `leads/${lead.id}`);
@@ -270,28 +283,36 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
     const combinedNotes = [notes.trim(), channelNote].filter(Boolean).join('\n').slice(0, FIELD_LIMITS.notesMax);
 
     const leadId = `lead_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const memberUids = Array.from(new Set([...(entityObj.memberUids || []), userUid])).slice(0, 30);
+    const memberEmails = Array.from(new Set(entityObj.memberEmails || [])).slice(0, 30);
+    const newLeadRecord: Lead = {
+      id: leadId,
+      entityId: entityObj.id,
+      entityName: entityObj.name.slice(0, FIELD_LIMITS.entityNameMax),
+      companyName: companyName.trim().slice(0, FIELD_LIMITS.companyNameMax),
+      contactName: contactName.trim().slice(0, FIELD_LIMITS.contactNameMax),
+      email: email.trim().slice(0, FIELD_LIMITS.emailMax),
+      phone: phone.trim().slice(0, FIELD_LIMITS.phoneMax),
+      stage: newStage,
+      dealValueAed: Math.max(0, Number(dealValueAed) || 0),
+      jurisdiction: jurisdiction.trim().slice(0, 80) || 'Dubai Mainland',
+      serviceType: 'Company Formation',
+      sourceChannel,
+      assignedToUid: userUid,
+      assignedToName: (userName || 'Advisor').slice(0, 120),
+      department: 'Sales & Advisory',
+      priority: 'medium',
+      nextFollowUpAt: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+      notes: combinedNotes,
+      memberUids,
+      memberEmails,
+      ownerId: userUid,
+    };
+
     setSaving(true);
     try {
       await setDoc(doc(db, 'leads', leadId), {
-        id: leadId,
-        entityId: entityObj.id,
-        entityName: entityObj.name.slice(0, FIELD_LIMITS.entityNameMax),
-        companyName: companyName.trim().slice(0, FIELD_LIMITS.companyNameMax),
-        contactName: contactName.trim().slice(0, FIELD_LIMITS.contactNameMax),
-        email: email.trim().slice(0, FIELD_LIMITS.emailMax),
-        phone: phone.trim().slice(0, FIELD_LIMITS.phoneMax),
-        stage: newStage,
-        dealValueAed: Math.max(0, Number(dealValueAed) || 0),
-        jurisdiction: jurisdiction.trim().slice(0, 80) || 'Dubai Mainland',
-        serviceType: 'Company Formation',
-        sourceChannel,
-        assignedToUid: userUid,
-        assignedToName: (userName || 'Advisor').slice(0, 120),
-        department: 'Sales & Advisory',
-        priority: 'medium',
-        nextFollowUpAt: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
-        notes: combinedNotes,
-        ownerId: userUid,
+        ...newLeadRecord,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -301,6 +322,15 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
         message: `${sourceChannel} · ${entityObj.name}`,
         type: 'lead',
         entityId: entityObj.id,
+      });
+
+      runMatchingAutomations({
+        trigger: 'lead_created',
+        lead: newLeadRecord,
+        automations,
+        entities,
+        actorUid: userUid,
+        onNotify,
       });
 
       setCompanyName('');

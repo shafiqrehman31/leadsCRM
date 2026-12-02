@@ -158,35 +158,59 @@ async function sendLeadToCRM(form) {
 }
 </script>`;
 
-  const htmlFormSnippet = `<!-- Works with any standard HTML/WordPress form on ${useUniversalEndpoint ? 'all 3 websites (auto-detects site)' : whEntitySlug} -->
+  const htmlFormSnippet = `<!-- Paste right before </body> on ${useUniversalEndpoint ? 'all 3 websites (auto-detects site)' : whEntitySlug} -->
 <script>
-document.addEventListener("submit", function(e) {
-  var form = e.target;
-  if (!form || form.tagName !== "FORM") return;
-  var fd = new FormData(form);
-  var payload = {
-    contactName: fd.get("name") || fd.get("full_name") || fd.get("your-name") || "",
-    companyName: fd.get("company") || fd.get("companyName") || "",
-    email: fd.get("email") || fd.get("your-email") || "",
-    phone: fd.get("phone") || fd.get("mobile") || fd.get("tel") || "",
-    notes: fd.get("message") || fd.get("notes") || "",
-    landingUrl: window.location.href,
-    referrer: document.referrer || "Direct",
-    utm_source: new URLSearchParams(location.search).get("utm_source") || "",
-    utm_medium: new URLSearchParams(location.search).get("utm_medium") || "",
-    utm_campaign: new URLSearchParams(location.search).get("utm_campaign") || "",
-    gclid: new URLSearchParams(location.search).get("gclid") || ""
+(function () {
+  var CRM_URL = "${webhookBaseUrl}";
+  var CRM_SECRET = "${secretPlaceholder}";
+
+  var q = new URLSearchParams(window.location.search);
+  ["gclid", "utm_source", "utm_medium", "utm_campaign"].forEach(function (k) {
+    if (q.get(k)) sessionStorage.setItem("crm_" + k, q.get(k));
+  });
+
+  function sendToCRM(data) {
+    var payload = Object.assign({}, data, {
+      landingUrl: data.landingUrl || window.location.href,
+      referrer: data.referrer || document.referrer || "Direct",
+      utm_source: data.utm_source || sessionStorage.getItem("crm_utm_source") || "",
+      utm_medium: data.utm_medium || sessionStorage.getItem("crm_utm_medium") || "",
+      utm_campaign: data.utm_campaign || sessionStorage.getItem("crm_utm_campaign") || "",
+      gclid: data.gclid || sessionStorage.getItem("crm_gclid") || ""
+    });
+    fetch(CRM_URL, {
+      method: "POST",
+      keepalive: true,
+      headers: {
+        "Content-Type": "application/json",
+        "X-CRM-Webhook-Secret": CRM_SECRET
+      },
+      body: JSON.stringify(payload)
+    }).catch(function () {});
+  }
+
+  var origFetch = window.fetch;
+  window.fetch = function (input, init) {
+    var url = typeof input === "string" ? input : (input && input.url) || "";
+    if (url.indexOf("/api/leads/") !== -1 && init && init.body && typeof init.body === "string") {
+      try { sendToCRM(JSON.parse(init.body)); } catch (e) {}
+    }
+    return origFetch.apply(this, arguments);
   };
-  fetch("${webhookBaseUrl}", {
-    method: "POST",
-    keepalive: true,
-    headers: {
-      "Content-Type": "application/json",
-      "X-CRM-Webhook-Secret": "${secretPlaceholder}"
-    },
-    body: JSON.stringify(payload)
-  }).catch(function() {});
-});
+
+  document.addEventListener("submit", function (e) {
+    var form = e.target;
+    if (!form || form.tagName !== "FORM") return;
+    var fd = new FormData(form);
+    sendToCRM({
+      contactName: fd.get("name") || fd.get("fullName") || fd.get("full_name") || fd.get("your-name") || "",
+      companyName: fd.get("company") || fd.get("companyName") || "",
+      email: fd.get("email") || fd.get("your-email") || "",
+      phone: fd.get("phone") || fd.get("whatsappNumber") || fd.get("mobile") || fd.get("tel") || "",
+      notes: fd.get("message") || fd.get("notes") || ""
+    });
+  });
+})();
 </script>`;
 
   const curlSnippet = `curl -X POST "${webhookBaseUrl}" \\
@@ -289,6 +313,8 @@ document.addEventListener("submit", function(e) {
         priority: 'high',
         nextFollowUpAt: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
         notes: `${data.normalizedLead.notes}\nReceipt: ${data.receiptId}`.slice(0, 2000),
+        memberUids: Array.from(new Set([...(entityObj.memberUids || []), userUid])).slice(0, 30),
+        memberEmails: Array.from(new Set(entityObj.memberEmails || [])).slice(0, 30),
         ownerId: userUid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),

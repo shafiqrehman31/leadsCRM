@@ -1,16 +1,27 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { collection, doc, onSnapshot, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
-import { WifiOff } from 'lucide-react';
+import {
+  collection,
+  doc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+} from 'firebase/firestore';
+import { ShieldAlert, WifiOff } from 'lucide-react';
 import { AuthGate } from './components/AuthGate';
+import { AutomationsView } from './components/AutomationsView';
 import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { IntegrationsView } from './components/IntegrationsView';
 import { PipelineView } from './components/PipelineView';
 import { NavSection, Sidebar } from './components/Sidebar';
+import { TeamRBACView } from './components/TeamRBACView';
 import { TopBar } from './components/TopBar';
 import { usePushNotifications } from './hooks/useNotifications';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { runMatchingAutomations } from './lib/automationEngine';
 import {
   auth,
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -21,11 +32,17 @@ import {
   signOutUser,
   testConnection,
 } from './lib/firebase';
-import { ensureUserAndWorkspaceSeed } from './lib/seedData';
 import {
+  ensureUserAndWorkspaceSeed,
+  syncWorkspaceAccessPermissions,
+} from './lib/seedData';
+import {
+  AccessGrant,
+  AutomationRule,
   BusinessEntity,
   Lead,
   PushNotificationItem,
+  ROLE_LABELS,
   ROLE_PERMISSIONS,
   TeamDirectoryMember,
   UserPrivateProfile,
@@ -44,13 +61,19 @@ function WorkspaceApp() {
   const [quickLeadSignal, setQuickLeadSignal] = useState(0);
   const [pipelineSourceFilter, setPipelineSourceFilter] = useState<'all' | 'google_ads' | 'organic'>('all');
 
-  // Live Firestore collections (lean 3-website CRM)
+  // Live Firestore collections
   const [userProfile, setUserProfile] = useState<UserPrivateProfile | null>(null);
+  const [hasAdminRecord, setHasAdminRecord] = useState(false);
+  const [myAccessGrant, setMyAccessGrant] = useState<AccessGrant | null>(null);
   const [entities, setEntities] = useState<BusinessEntity[]>([]);
   const [leads, setLeads] = useState<Lead[]>([]);
+  const [automations, setAutomations] = useState<AutomationRule[]>([]);
   const [teamMembers, setTeamMembers] = useState<TeamDirectoryMember[]>([]);
   const [notifications, setNotifications] = useState<PushNotificationItem[]>([]);
+  const [usersList, setUsersList] = useState<UserPrivateProfile[]>([]);
+  const [accessGrants, setAccessGrants] = useState<AccessGrant[]>([]);
 
+  const syncedOnceRef = useRef(false);
   const isOnline = useOnlineStatus();
   const { permission, requestPermission, dispatchNotification, markAsRead } = usePushNotifications(
     user?.uid || null
@@ -68,6 +91,7 @@ function WorkspaceApp() {
   useEffect(() => {
     testConnection();
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
+      syncedOnceRef.current = false;
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser && nextUser.email) {
@@ -86,71 +110,250 @@ function WorkspaceApp() {
     return () => unsub();
   }, []);
 
-  // Attach real-time Firestore listeners once authenticated and workspace seeded
+  const isBootAdmin = (user?.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+
+  // Attach real-time Firestore listeners once authenticated and seeded
   useEffect(() => {
     if (!authReady || !user || seeding) return;
 
-    const isBootAdmin = (user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+    const uid = user.uid;
+    const userEmail = user.email || '';
 
-    const scopedQuery = (colName: string, extraField?: string) => {
-      const colRef = collection(db, colName);
-      if (isBootAdmin) return colRef;
-      if (extraField) {
-        return query(colRef, where(extraField, '==', user.uid));
-      }
-      return query(colRef, where('ownerId', '==', user.uid));
+    const mergeListDocs = <T extends { id: string }>(
+      setList: React.Dispatch<React.SetStateAction<T[]>>,
+      uidMap: Map<string, T>,
+      emailMap: Map<string, T>
+    ) => {
+      const merged = new Map<string, T>();
+      uidMap.forEach((v, k) => merged.set(k, v));
+      emailMap.forEach((v, k) => merged.set(k, v));
+      setList(Array.from(merged.values()));
     };
 
-    const unsubs = [
+    const unsubs: Array<() => void> = [];
+
+    // 1. Own profile & admin grant lookup
+    unsubs.push(
       onSnapshot(
-        doc(db, 'users', user.uid),
+        doc(db, 'users', uid),
         (snap) => {
           if (snap.exists()) {
             setUserProfile(snap.data() as UserPrivateProfile);
           }
         },
-        (err) => handleFirestoreError(err, OperationType.GET, `users/${user.uid}`)
-      ),
+        (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
+      )
+    );
+
+    unsubs.push(
       onSnapshot(
-        scopedQuery('entities'),
+        doc(db, 'admins', uid),
         (snap) => {
-          setEntities(snap.docs.map((d) => d.data() as BusinessEntity));
+          setHasAdminRecord(snap.exists());
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'entities')
-      ),
-      onSnapshot(
-        scopedQuery('leads'),
-        (snap) => {
-          setLeads(snap.docs.map((d) => d.data() as Lead));
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'leads')
-      ),
-      onSnapshot(
-        scopedQuery('team_directory'),
-        (snap) => {
-          setTeamMembers(snap.docs.map((d) => d.data() as TeamDirectoryMember));
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'team_directory')
-      ),
-      onSnapshot(
-        scopedQuery('notifications', isBootAdmin ? undefined : 'recipientUid'),
-        (snap) => {
-          const items = snap.docs.map((d) => d.data() as PushNotificationItem);
-          items.sort((a, b) => (a.read === b.read ? 0 : a.read ? 1 : -1));
-          setNotifications(items);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
-      ),
-    ];
+        () => {
+          // Non-admins receive permission or missing doc gracefully
+          setHasAdminRecord(false);
+        }
+      )
+    );
+
+    if (isBootAdmin) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'entities'),
+          (snap) => setEntities(snap.docs.map((d) => d.data() as BusinessEntity)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'entities')
+        ),
+        onSnapshot(
+          collection(db, 'leads'),
+          (snap) => setLeads(snap.docs.map((d) => d.data() as Lead)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'leads')
+        ),
+        onSnapshot(
+          collection(db, 'automations'),
+          (snap) => setAutomations(snap.docs.map((d) => d.data() as AutomationRule)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'automations')
+        ),
+        onSnapshot(
+          collection(db, 'team_directory'),
+          (snap) => setTeamMembers(snap.docs.map((d) => d.data() as TeamDirectoryMember)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'team_directory')
+        ),
+        onSnapshot(
+          collection(db, 'notifications'),
+          (snap) => {
+            const items = snap.docs.map((d) => d.data() as PushNotificationItem);
+            items.sort((a, b) => (a.read === b.read ? 0 : a.read ? 1 : -1));
+            setNotifications(items);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
+        ),
+        onSnapshot(
+          collection(db, 'users'),
+          (snap) => setUsersList(snap.docs.map((d) => d.data() as UserPrivateProfile)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+        ),
+        onSnapshot(
+          collection(db, 'access_grants'),
+          (snap) => setAccessGrants(snap.docs.map((d) => d.data() as AccessGrant)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'access_grants')
+        )
+      );
+    } else {
+      // Authorized team members query via memberUids + pre-login memberEmails fallback
+      const entUidMap = new Map<string, BusinessEntity>();
+      const entEmailMap = new Map<string, BusinessEntity>();
+      const leadUidMap = new Map<string, Lead>();
+      const leadEmailMap = new Map<string, Lead>();
+      const autoUidMap = new Map<string, AutomationRule>();
+      const autoEmailMap = new Map<string, AutomationRule>();
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'entities'), where('memberUids', 'array-contains', uid)),
+          (snap) => {
+            entUidMap.clear();
+            snap.docs.forEach((d) => entUidMap.set(d.id, d.data() as BusinessEntity));
+            mergeListDocs(setEntities, entUidMap, entEmailMap);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'entities')
+        ),
+        onSnapshot(
+          query(collection(db, 'leads'), where('memberUids', 'array-contains', uid)),
+          (snap) => {
+            leadUidMap.clear();
+            snap.docs.forEach((d) => leadUidMap.set(d.id, d.data() as Lead));
+            mergeListDocs(setLeads, leadUidMap, leadEmailMap);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'leads')
+        ),
+        onSnapshot(
+          query(collection(db, 'automations'), where('memberUids', 'array-contains', uid)),
+          (snap) => {
+            autoUidMap.clear();
+            snap.docs.forEach((d) => autoUidMap.set(d.id, d.data() as AutomationRule));
+            mergeListDocs(setAutomations, autoUidMap, autoEmailMap);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'automations')
+        ),
+        onSnapshot(
+          query(collection(db, 'team_directory'), where('memberUids', 'array-contains', uid)),
+          (snap) => setTeamMembers(snap.docs.map((d) => d.data() as TeamDirectoryMember)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'team_directory')
+        ),
+        onSnapshot(
+          query(collection(db, 'notifications'), where('recipientUid', '==', uid)),
+          (snap) => {
+            const items = snap.docs.map((d) => d.data() as PushNotificationItem);
+            items.sort((a, b) => (a.read === b.read ? 0 : a.read ? 1 : -1));
+            setNotifications(items);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
+        )
+      );
+
+      if (userEmail) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'access_grants'), where('email', '==', userEmail)),
+            (snap) => {
+              const grant = snap.docs[0]?.data() as AccessGrant | undefined;
+              setMyAccessGrant(grant || null);
+            },
+            () => {
+              setMyAccessGrant(null);
+            }
+          ),
+          onSnapshot(
+            query(collection(db, 'entities'), where('memberEmails', 'array-contains', userEmail)),
+            (snap) => {
+              entEmailMap.clear();
+              snap.docs.forEach((d) => entEmailMap.set(d.id, d.data() as BusinessEntity));
+              mergeListDocs(setEntities, entUidMap, entEmailMap);
+            },
+            () => {
+              // Ignore if email casing differs; primary UID listener handles active users
+            }
+          ),
+          onSnapshot(
+            query(collection(db, 'leads'), where('memberEmails', 'array-contains', userEmail)),
+            (snap) => {
+              leadEmailMap.clear();
+              snap.docs.forEach((d) => leadEmailMap.set(d.id, d.data() as Lead));
+              mergeListDocs(setLeads, leadUidMap, leadEmailMap);
+            },
+            () => {}
+          ),
+          onSnapshot(
+            query(collection(db, 'automations'), where('memberEmails', 'array-contains', userEmail)),
+            (snap) => {
+              autoEmailMap.clear();
+              snap.docs.forEach((d) => autoEmailMap.set(d.id, d.data() as AutomationRule));
+              mergeListDocs(setAutomations, autoUidMap, autoEmailMap);
+            },
+            () => {}
+          )
+        );
+      }
+    }
 
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, user, seeding]);
+  }, [authReady, user, seeding, isBootAdmin]);
 
-  // Drain pending external website / Google Ads webhook leads into Firestore
+  // Auto-sync workspace permissions once when primary admin opens the CRM
+  const triggerWorkspaceSync = useCallback(async () => {
+    if (!user || !user.email || !isBootAdmin) return;
+    try {
+      await syncWorkspaceAccessPermissions(user.uid, user.email);
+    } catch (err) {
+      console.error('Workspace access sync warning:', err);
+    }
+  }, [user, isBootAdmin]);
+
   useEffect(() => {
-    if (!authReady || !user || seeding || entities.length === 0) return;
+    if (!authReady || !user || seeding || !isBootAdmin || entities.length === 0) return;
+    if (syncedOnceRef.current) return;
+    syncedOnceRef.current = true;
+    triggerWorkspaceSync();
+  }, [authReady, user, seeding, isBootAdmin, entities.length, triggerWorkspaceSync]);
+
+  const effectiveRole: UserRole = useMemo(() => {
+    if (isBootAdmin || hasAdminRecord) return 'super_admin';
+    if (userProfile?.role && userProfile.role !== 'viewer') return userProfile.role;
+    if (myAccessGrant && myAccessGrant.status !== 'suspended') return myAccessGrant.role;
+    if (user && entities.some((e) => e.ownerId === user.uid)) return 'entity_manager';
+    return userProfile?.role || 'viewer';
+  }, [isBootAdmin, hasAdminRecord, userProfile, myAccessGrant, user, entities]);
+
+  const allowedEntityIds: string[] = useMemo(() => {
+    if (effectiveRole === 'super_admin') return ['all'];
+    if (userProfile?.allowedEntityIds && userProfile.allowedEntityIds.length > 0) {
+      return userProfile.allowedEntityIds;
+    }
+    if (myAccessGrant?.allowedEntityIds && myAccessGrant.allowedEntityIds.length > 0) {
+      return myAccessGrant.allowedEntityIds;
+    }
+    return entities.length > 0 ? ['all'] : [];
+  }, [effectiveRole, userProfile, myAccessGrant, entities.length]);
+
+  const scopedEntities = useMemo(() => {
+    if (allowedEntityIds.includes('all') || allowedEntityIds.length === 0) return entities;
+    return entities.filter((e) => allowedEntityIds.includes(e.id));
+  }, [entities, allowedEntityIds]);
+
+  const scopedLeads = useMemo(() => {
+    if (allowedEntityIds.includes('all') || allowedEntityIds.length === 0) return leads;
+    return leads.filter((l) => allowedEntityIds.includes(l.entityId));
+  }, [leads, allowedEntityIds]);
+
+  const permissions = ROLE_PERMISSIONS[effectiveRole];
+
+  // Drain pending external website / Google Ads webhook leads into Firestore + execute automations
+  useEffect(() => {
+    if (!authReady || !user || seeding || scopedEntities.length === 0 || !permissions.writeLeads) return;
 
     let cancelled = false;
     const drainPending = async () => {
@@ -180,10 +383,16 @@ function WorkspaceApp() {
 
         const ackIds: string[] = [];
         for (const item of items) {
-          const entityObj = entities.find((e) => e.slug === item.entitySlug) || entities[0];
+          const entityObj =
+            scopedEntities.find((e) => e.slug === item.entitySlug) || scopedEntities[0];
           if (!entityObj) continue;
           const leadId = `lead_${item.receiptId}`;
-          await setDoc(doc(db, 'leads', leadId), {
+          const memberUids = Array.from(
+            new Set([...(entityObj.memberUids || []), user.uid])
+          ).slice(0, 30);
+          const memberEmails = Array.from(new Set(entityObj.memberEmails || [])).slice(0, 30);
+
+          const newLead: Lead = {
             id: leadId,
             entityId: entityObj.id,
             entityName: entityObj.name,
@@ -202,7 +411,13 @@ function WorkspaceApp() {
             priority: 'high',
             nextFollowUpAt: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
             notes: item.normalizedLead.notes,
+            memberUids,
+            memberEmails,
             ownerId: user.uid,
+          };
+
+          await setDoc(doc(db, 'leads', leadId), {
+            ...newLead,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -212,6 +427,15 @@ function WorkspaceApp() {
             message: `${item.normalizedLead.sourceChannel} -> ${entityObj.name}`,
             type: 'lead',
             entityId: entityObj.id,
+          });
+
+          runMatchingAutomations({
+            trigger: 'lead_created',
+            lead: newLead,
+            automations,
+            entities: scopedEntities,
+            actorUid: user.uid,
+            onNotify: dispatchNotification,
           });
         }
 
@@ -238,16 +462,7 @@ function WorkspaceApp() {
       clearInterval(timer);
       window.removeEventListener('focus', onFocus);
     };
-  }, [authReady, user, seeding, entities, dispatchNotification]);
-
-  const effectiveRole: UserRole = useMemo(() => {
-    if ((user?.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL) return 'super_admin';
-    if (userProfile?.role && userProfile.role !== 'viewer') return userProfile.role;
-    if (user && entities.some((e) => e.ownerId === user.uid)) return 'entity_manager';
-    return userProfile?.role || 'viewer';
-  }, [user, userProfile, entities]);
-
-  const permissions = ROLE_PERMISSIONS[effectiveRole];
+  }, [authReady, user, seeding, scopedEntities, permissions.writeLeads, automations, dispatchNotification]);
 
   if (!authReady) {
     return (
@@ -266,7 +481,7 @@ function WorkspaceApp() {
       <Sidebar
         activeSection={activeSection}
         onSelectSection={setActiveSection}
-        entities={entities}
+        entities={scopedEntities}
         selectedEntityId={selectedEntityId}
         onSelectEntity={setSelectedEntityId}
         mobileOpen={mobileMenuOpen}
@@ -278,6 +493,7 @@ function WorkspaceApp() {
           activeSection={activeSection}
           userEmail={user.email || ''}
           userName={user.displayName || userProfile?.displayName || ''}
+          roleLabel={ROLE_LABELS[effectiveRole]}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((prev) => !prev)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
@@ -301,17 +517,34 @@ function WorkspaceApp() {
         )}
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1600px] w-full mx-auto overflow-y-auto">
-          {seeding && entities.length === 0 ? (
+          {seeding && scopedEntities.length === 0 ? (
             <div className="space-y-4">
               <div className="h-24 rounded-xl bg-slate-200 dark:bg-slate-800/60 animate-pulse" />
               <div className="h-64 rounded-xl bg-slate-200 dark:bg-slate-800/60 animate-pulse" />
+            </div>
+          ) : !isBootAdmin && scopedEntities.length === 0 ? (
+            <div className="max-w-xl mx-auto mt-10 rounded-xl border border-amber-500/40 bg-white dark:bg-[#111827] p-6 space-y-3">
+              <div className="flex items-center gap-2.5 text-amber-600 dark:text-amber-400">
+                <ShieldAlert className="w-5 h-5 shrink-0" />
+                <h2 className="text-base font-semibold">Workspace Access Sync Required</h2>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                Signed in as <span className="font-mono font-semibold">{user.email}</span> (Role:{' '}
+                <span className="font-semibold">{ROLE_LABELS[effectiveRole]}</span>). No websites or leads are synced to your account yet.
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                Ask the primary admin (<span className="font-mono">{BOOTSTRAPPED_ADMIN_EMAIL}</span>) to open{' '}
+                <strong>Team &amp; Roles</strong> and assign your website access (or click{' '}
+                <strong>Sync Firebase Permissions</strong>). Data will appear here immediately once synced.
+              </p>
             </div>
           ) : (
             <>
               {activeSection === 'pipeline' && (
                 <PipelineView
-                  entities={entities}
-                  leads={leads}
+                  entities={scopedEntities}
+                  leads={scopedLeads}
+                  automations={automations}
                   teamMembers={teamMembers}
                   selectedEntityId={selectedEntityId}
                   onSelectEntity={setSelectedEntityId}
@@ -327,8 +560,8 @@ function WorkspaceApp() {
 
               {activeSection === 'summary' && (
                 <DashboardView
-                  entities={entities}
-                  leads={leads}
+                  entities={scopedEntities}
+                  leads={scopedLeads}
                   selectedEntityId={selectedEntityId}
                   onSelectEntity={setSelectedEntityId}
                   onOpenPipeline={(source) => {
@@ -341,8 +574,8 @@ function WorkspaceApp() {
 
               {activeSection === 'forms' && (
                 <IntegrationsView
-                  entities={entities}
-                  leads={leads}
+                  entities={scopedEntities}
+                  leads={scopedLeads}
                   userUid={user.uid}
                   userName={user.displayName || user.email || 'Advisor'}
                   canManageIntegrations={permissions.manageIntegrations}
@@ -352,6 +585,36 @@ function WorkspaceApp() {
                     setPipelineSourceFilter(source);
                     setActiveSection('pipeline');
                   }}
+                />
+              )}
+
+              {activeSection === 'automations' && (
+                <AutomationsView
+                  entities={scopedEntities}
+                  automations={automations}
+                  leads={scopedLeads}
+                  teamMembers={teamMembers}
+                  selectedEntityId={selectedEntityId}
+                  userUid={user.uid}
+                  canManageAutomations={permissions.manageAutomations}
+                  onNotify={dispatchNotification}
+                />
+              )}
+
+              {activeSection === 'team' && (
+                <TeamRBACView
+                  entities={scopedEntities}
+                  currentUserUid={user.uid}
+                  currentUserEmail={user.email || ''}
+                  currentUserName={user.displayName || userProfile?.displayName || ''}
+                  effectiveRole={effectiveRole}
+                  allowedEntityIds={allowedEntityIds}
+                  canManageTeamRoles={permissions.manageTeamRoles}
+                  isBootstrappedAdmin={isBootAdmin}
+                  usersList={usersList}
+                  accessGrants={accessGrants}
+                  teamMembers={teamMembers}
+                  onRefreshWorkspace={triggerWorkspaceSync}
                 />
               )}
             </>

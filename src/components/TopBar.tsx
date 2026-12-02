@@ -16,6 +16,7 @@ interface TopBarProps {
   activeSection: NavSection;
   userEmail: string;
   userName: string;
+  roleLabel?: string;
   darkMode: boolean;
   onToggleDarkMode: () => void;
   onOpenMobileMenu: () => void;
@@ -32,12 +33,15 @@ const SECTION_TITLES: Record<NavSection, string> = {
   pipeline: 'Deals Pipeline',
   summary: 'Websites & Channel Summary',
   forms: 'Website Forms & Google Ads',
+  automations: 'Custom Automation Rules',
+  team: 'Team & Access Controls',
 };
 
 export const TopBar: React.FC<TopBarProps> = ({
   activeSection,
   userEmail,
   userName,
+  roleLabel,
   darkMode,
   onToggleDarkMode,
   onOpenMobileMenu,
@@ -171,11 +175,11 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         <div className="hidden md:flex flex-col items-end text-right pl-2 border-l border-slate-200 dark:border-slate-800">
-          <span className="text-xs font-semibold text-slate-900 dark:text-white truncate max-w-[160px]">
+          <span className="text-xs font-semibold text-slate-900 dark:text-white truncate max-w-[180px]">
             {userName || userEmail}
           </span>
-          <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[160px]">
-            {userEmail}
+          <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[180px]">
+            {roleLabel ? `${roleLabel} · ${userEmail}` : userEmail}
           </span>
         </div>
 

@@ -13,6 +13,8 @@
         "jurisdictionFocus": { "type": "string", "minLength": 2, "maxLength": 120 },
         "status": { "type": "string", "enum": ["active", "upcoming", "archived"] },
         "monthlyTargetAed": { "type": "number" },
+        "memberUids": { "type": "array", "description": "Authorized user UIDs with access to this entity" },
+        "memberEmails": { "type": "array", "description": "Authorized user emails with access to this entity" },
         "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -42,6 +44,8 @@
         "priority": { "type": "string", "enum": ["high", "medium", "low"] },
         "nextFollowUpAt": { "type": "string", "maxLength": 40 },
         "notes": { "type": "string", "maxLength": 2000 },
+        "memberUids": { "type": "array", "description": "Authorized team member UIDs for this lead" },
+        "memberEmails": { "type": "array", "description": "Authorized team member emails for this lead" },
         "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -65,6 +69,7 @@
         "expiryDate": { "type": "string", "maxLength": 40 },
         "verifiedByUid": { "type": "string", "maxLength": 128 },
         "notes": { "type": "string", "maxLength": 1000 },
+        "memberUids": { "type": "array", "description": "Authorized team member UIDs" },
         "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -84,9 +89,15 @@
         "channel": { "type": "string", "enum": ["email", "whatsapp", "push", "webhook"] },
         "delayHours": { "type": "number" },
         "templateText": { "type": "string", "maxLength": 1000 },
+        "targetStage": { "type": "string", "maxLength": 40 },
+        "sourceFilter": { "type": "string", "enum": ["all", "google_ads", "organic"] },
+        "targetAssigneeUid": { "type": "string", "maxLength": 128 },
+        "targetAssigneeName": { "type": "string", "maxLength": 120 },
         "enabled": { "type": "boolean" },
         "executionCount": { "type": "number" },
         "lastRunAt": { "type": "string", "maxLength": 40 },
+        "memberUids": { "type": "array", "description": "Authorized team member UIDs" },
+        "memberEmails": { "type": "array", "description": "Authorized team member emails" },
         "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -108,6 +119,7 @@
         "status": { "type": "string", "enum": ["scheduled", "sent", "completed", "overdue"] },
         "automated": { "type": "boolean" },
         "assignedToUid": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberUids": { "type": "array", "description": "Authorized team member UIDs" },
         "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -128,6 +140,7 @@
         "endpointUrl": { "type": "string", "maxLength": 300 },
         "lastSyncAt": { "type": "string", "maxLength": 40 },
         "recordsSynced": { "type": "number" },
+        "memberUids": { "type": "array", "description": "Authorized team member UIDs" },
         "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -136,7 +149,7 @@
     },
     "TeamDirectoryMember": {
       "title": "TeamDirectoryMember",
-      "description": "Non-PII team member profile and supervisor performance metrics",
+      "description": "Team performance and RBAC directory without PII",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -150,6 +163,7 @@
         "avgResponseHours": { "type": "number" },
         "docsVerifiedCount": { "type": "number" },
         "active": { "type": "boolean" },
+        "memberUids": { "type": "array", "description": "Authorized workspace member UIDs" },
         "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -166,11 +180,32 @@
         "email": { "type": "string", "minLength": 3, "maxLength": 160 },
         "role": { "type": "string", "enum": ["super_admin", "entity_manager", "sales_advisor", "pro_officer", "accountant", "viewer"] },
         "department": { "type": "string", "enum": ["Sales & Advisory", "PRO & Government", "Legal & Licensing", "Accounting & Tax", "Executive"] },
+        "allowedEntityIds": { "type": "array", "description": "Granted website entity IDs or ['all']" },
         "pushEnabled": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "displayName", "email", "role", "department", "pushEnabled", "createdAt", "updatedAt"]
+    },
+    "AccessGrant": {
+      "title": "AccessGrant",
+      "description": "Admin-issued multi-role access grant and website scope invitation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["super_admin", "entity_manager", "sales_advisor", "pro_officer", "accountant", "viewer"] },
+        "department": { "type": "string", "enum": ["Sales & Advisory", "PRO & Government", "Legal & Licensing", "Accounting & Tax", "Executive"] },
+        "allowedEntityIds": { "type": "array", "description": "Granted website IDs or ['all']" },
+        "status": { "type": "string", "enum": ["invited", "active", "suspended"] },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "adminUids": { "type": "array", "description": "Admin UIDs allowed to manage grants" },
+        "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "displayName", "role", "department", "allowedEntityIds", "status", "ownerId", "createdAt", "updatedAt"]
     },
     "AdminRecord": {
       "title": "AdminRecord",
@@ -233,6 +268,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserPrivateProfile" },
       "description": "Private user PII and role configuration"
+    },
+    "/access_grants/{grantId}": {
+      "schema": { "$ref": "#/entities/AccessGrant" },
+      "description": "Admin-issued multi-role user access grants and website scopes"
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
