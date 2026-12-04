@@ -271,21 +271,37 @@ function parseGoogleAdsOrStandardLead(
 
   let companyName = sanitizeText(
     body.companyName ||
+      body['Company Name'] ||
       body.company ||
       body.company_name ||
       body.business_name ||
       body.organization ||
-      body.businessActivity,
+      body.businessActivity ||
+      body.activity,
     140
   );
   let contactName = sanitizeText(
-    body.contactName || body.name || body.fullName || body.full_name || combinedFirstLast,
+    body.contactName ||
+      body['Client Name'] ||
+      body.name ||
+      body.fullName ||
+      body.full_name ||
+      combinedFirstLast,
     120
   );
-  let email = sanitizeText(body.email || body.email_address || body.work_email, 160);
+  let email = sanitizeText(
+    body.email ||
+      body['Client Email'] ||
+      body.email_address ||
+      body.work_email ||
+      body.replyTo ||
+      body.replyto,
+    160
+  );
   const countryCode = sanitizeText(body.countryCode || body.dialCode, 12);
   const rawPhone = sanitizeText(
     body.phone ||
+      body['Phone / WhatsApp'] ||
       body.phone_number ||
       body.mobile ||
       body.whatsapp ||
@@ -351,6 +367,7 @@ function parseGoogleAdsOrStandardLead(
       body.sourceUrl ||
       body.page_url ||
       body.url ||
+      body.appUrl ||
       attr.landingUrl ||
       attr.pageUrl ||
       headerReferer,
@@ -387,10 +404,10 @@ function parseGoogleAdsOrStandardLead(
     ? `Google Ads · ${pageRef}`.slice(0, 80)
     : `Organic · ${pageRef}`.slice(0, 80);
 
-  const formLabel = sanitizeText(body.formLabel || body.formName, 80);
-  const refCode = sanitizeText(body.trackingCode || body.leadRef || body.inquiryId, 60);
-  const packageName = sanitizeText(body.packageName, 100);
-  const businessActivity = sanitizeText(body.businessActivity, 100);
+  const formLabel = sanitizeText(body.formLabel || body.formName || body.setupLabel, 80);
+  const refCode = sanitizeText(body.trackingCode || body.leadRef || body.inquiryId || body['Lead ID'], 60);
+  const packageName = sanitizeText(body.packageName || body.setupLabel, 100);
+  const businessActivity = sanitizeText(body.businessActivity || body.activity, 100);
   const serviceInterest = sanitizeText(body.serviceInterest, 120);
   const visaCount = body.visaCount !== undefined ? sanitizeText(String(body.visaCount), 16) : '';
 
@@ -410,7 +427,7 @@ function parseGoogleAdsOrStandardLead(
   if (utmCampaign) attributionParts.push(`campaign=${utmCampaign}`);
   if (gclid) attributionParts.push(`gclid=${gclid}`);
 
-  const baseNotes = sanitizeText(body.notes || body.message || body.comments || body.inquiry, 1200);
+  const baseNotes = sanitizeText(body.notes || body.message || body.comments || body.inquiry || body.text, 1200);
   const combinedNotes = [baseNotes, attributionParts.join(' | ')]
     .filter(Boolean)
     .join('\n')
@@ -419,11 +436,13 @@ function parseGoogleAdsOrStandardLead(
   const rawJurisdiction = sanitizeText(body.jurisdiction || body.zone || body.authority, 80);
   const jurisdiction = rawJurisdiction.length >= 2 ? rawJurisdiction : 'Dubai Mainland';
   const rawServiceType = sanitizeText(
-    body.serviceType || body.serviceInterest || body.service || body.packageName || body.formLabel,
+    body.serviceType || body.serviceInterest || body.setupLabel || body.service || body.packageName || body.activity || body.formLabel,
     120
   );
   const serviceType = rawServiceType.length >= 2 ? rawServiceType : 'Company Formation';
-  const rawValue = Number(body.dealValueAed ?? body.estimatedTotalAed ?? body.estimatedValueAed ?? body.valueAed);
+  const rawValue = Number(
+    body.dealValueAed ?? body.estimatedTotalAed ?? body.estimatedValueAed ?? body.estimatedAed ?? body.valueAed
+  );
   const dealValueAed =
     Number.isFinite(rawValue) && rawValue >= 0 && rawValue <= 100000000 ? rawValue : 28500;
 
@@ -444,7 +463,7 @@ function inferEntitySlug(body: Record<string, unknown>, headerReferer: string): 
   const explicit = sanitizeText(body.entitySlug || body.website || body.site, 64).toLowerCase();
   if (explicit && isValidSlug(explicit)) return explicit;
 
-  const hint = `${sanitizeText(body.landingUrl || body.pageUrl || body.sourceUrl || body.page_url || body.url, 200)} ${headerReferer}`.toLowerCase();
+  const hint = `${sanitizeText(body.landingUrl || body.pageUrl || body.sourceUrl || body.page_url || body.url || body.appUrl, 200)} ${headerReferer}`.toLowerCase();
   if (hint.includes('simplybiznest')) return 'simplybiznest';
   if (hint.includes('simply-biz') || hint.includes('simplybiz')) return 'simply-biz';
   if (hint.includes('venturezone')) return 'venturezone';
