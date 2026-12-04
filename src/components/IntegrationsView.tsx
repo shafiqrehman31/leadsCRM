@@ -42,6 +42,8 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   // Webhook key setup state
   const [whConfigured, setWhConfigured] = useState(false);
   const [envConfigured, setEnvConfigured] = useState(false);
+  const [durableQueueMode, setDurableQueueMode] = useState<'kv' | 'memory'>('memory');
+  const [firebaseConfigLoaded, setFirebaseConfigLoaded] = useState(true);
   const [publicAppUrl, setPublicAppUrl] = useState<string | null>(null);
   const [customPublicUrl, setCustomPublicUrl] = useState('https://leadscrm-one.vercel.app');
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
@@ -74,10 +76,18 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
           const data = (await resp.json()) as {
             configured: boolean;
             envConfigured: boolean;
+            firebaseConfigLoaded?: boolean;
+            durableQueue?: 'kv' | 'memory';
             publicAppUrl?: string | null;
           };
           setWhConfigured(data.configured);
           setEnvConfigured(data.envConfigured);
+          if (typeof data.firebaseConfigLoaded === 'boolean') {
+            setFirebaseConfigLoaded(data.firebaseConfigLoaded);
+          }
+          if (data.durableQueue) {
+            setDurableQueueMode(data.durableQueue);
+          }
           setPublicAppUrl(data.publicAppUrl || null);
         }
       } catch {
@@ -169,7 +179,21 @@ async function sendLeadToCRM(form) {
     if (q.get(k)) sessionStorage.setItem("crm_" + k, q.get(k));
   });
 
+  var recentKeys = {};
   function sendToCRM(data) {
+    if (!data || typeof data !== "object") return;
+    var hasContact = data.contactName || data.name || data.fullName || data.full_name ||
+      data.email || data.phone || data.whatsappNumber || data.mobile || data.tel;
+    if (!hasContact) return;
+
+    var dedupeKey = String(
+      data.trackingCode || data.leadRef || data.inquiryId ||
+      ((data.email || "") + "|" + (data.whatsappNumber || data.phone || ""))
+    ).toLowerCase();
+    var now = Date.now();
+    if (dedupeKey && recentKeys[dedupeKey] && now - recentKeys[dedupeKey] < 8000) return;
+    if (dedupeKey) recentKeys[dedupeKey] = now;
+
     var payload = Object.assign({}, data, {
       landingUrl: data.landingUrl || window.location.href,
       referrer: data.referrer || document.referrer || "Direct",
@@ -192,7 +216,11 @@ async function sendLeadToCRM(form) {
   var origFetch = window.fetch;
   window.fetch = function (input, init) {
     var url = typeof input === "string" ? input : (input && input.url) || "";
-    if (url.indexOf("/api/leads/") !== -1 && init && init.body && typeof init.body === "string") {
+    var isLeadApi =
+      (url.indexOf("/api/leads/") !== -1 && url.indexOf("/api/leads/key-event") === -1) ||
+      url.indexOf("/api/contact/send-proposal") !== -1 ||
+      url.indexOf("/api/pipedrive/sync") !== -1;
+    if (isLeadApi && init && init.body && typeof init.body === "string") {
       try { sendToCRM(JSON.parse(init.body)); } catch (e) {}
     }
     return origFetch.apply(this, arguments);
@@ -356,9 +384,20 @@ async function sendLeadToCRM(form) {
                   ? 'Active for this session (save CRM_WEBHOOK_SECRET in Vercel / AI Studio Environment Variables)'
                   : 'Not configured yet — click Generate Webhook Key below'}
               </span>
+              {' · '}Queue Mode:{' '}
+              <span className={`font-semibold ${durableQueueMode === 'kv' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                {durableQueueMode === 'kv'
+                  ? 'Durable Redis KV (persists 24/7 across cold starts)'
+                  : 'Server Memory (keep CRM tab open or add KV_REST_API_URL + KV_REST_API_TOKEN on Vercel)'}
+              </span>
+              {!firebaseConfigLoaded && (
+                <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                  {' · '}Warning: Server Firebase config missing
+                </span>
+              )}
             </p>
             <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-              For Vercel (<code className="font-mono text-[11px]">leadscrm-one.vercel.app</code>): add <code className="font-mono text-[11px]">CRM_WEBHOOK_SECRET</code> in Vercel Project Settings → Environment Variables, add <code className="font-mono text-[11px]">leadscrm-one.vercel.app</code> to Firebase Authorized Domains, and redeploy with the latest code (including <code className="font-mono text-[11px]">vercel.json</code> and <code className="font-mono text-[11px]">api/index.ts</code>).
+              For Vercel (<code className="font-mono text-[11px]">leadscrm-one.vercel.app</code>): add <code className="font-mono text-[11px]">CRM_WEBHOOK_SECRET</code> (and optional Upstash/Vercel <code className="font-mono text-[11px]">KV_REST_API_URL</code> + <code className="font-mono text-[11px]">KV_REST_API_TOKEN</code> so leads persist even when no CRM tab is open), redeploy with the latest code, and paste the updated HTML Auto-Capture snippet below into your website&apos;s <code className="font-mono text-[11px]">index.html</code>.
             </p>
             <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
               <label htmlFor="public-crm-url" className="text-slate-600 dark:text-slate-300 font-medium whitespace-nowrap">

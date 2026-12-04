@@ -72,8 +72,10 @@ function WorkspaceApp() {
   const [notifications, setNotifications] = useState<PushNotificationItem[]>([]);
   const [usersList, setUsersList] = useState<UserPrivateProfile[]>([]);
   const [accessGrants, setAccessGrants] = useState<AccessGrant[]>([]);
+  const [webhookSyncError, setWebhookSyncError] = useState<string | null>(null);
 
-  const syncedOnceRef = useRef(false);
+  const lastSyncSigRef = useRef<string>('');
+  const drainingRef = useRef(false);
   const isOnline = useOnlineStatus();
   const { permission, requestPermission, dispatchNotification, markAsRead } = usePushNotifications(
     user?.uid || null
@@ -91,7 +93,7 @@ function WorkspaceApp() {
   useEffect(() => {
     testConnection();
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
-      syncedOnceRef.current = false;
+      lastSyncSigRef.current = '';
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser && nextUser.email) {
@@ -254,47 +256,46 @@ function WorkspaceApp() {
       );
 
       if (userEmail) {
-        unsubs.push(
-          onSnapshot(
-            query(collection(db, 'access_grants'), where('email', '==', userEmail)),
-            (snap) => {
-              const grant = snap.docs[0]?.data() as AccessGrant | undefined;
-              setMyAccessGrant(grant || null);
-            },
-            () => {
-              setMyAccessGrant(null);
-            }
-          ),
-          onSnapshot(
-            query(collection(db, 'entities'), where('memberEmails', 'array-contains', userEmail)),
-            (snap) => {
-              entEmailMap.clear();
-              snap.docs.forEach((d) => entEmailMap.set(d.id, d.data() as BusinessEntity));
-              mergeListDocs(setEntities, entUidMap, entEmailMap);
-            },
-            () => {
-              // Ignore if email casing differs; primary UID listener handles active users
-            }
-          ),
-          onSnapshot(
-            query(collection(db, 'leads'), where('memberEmails', 'array-contains', userEmail)),
-            (snap) => {
-              leadEmailMap.clear();
-              snap.docs.forEach((d) => leadEmailMap.set(d.id, d.data() as Lead));
-              mergeListDocs(setLeads, leadUidMap, leadEmailMap);
-            },
-            () => {}
-          ),
-          onSnapshot(
-            query(collection(db, 'automations'), where('memberEmails', 'array-contains', userEmail)),
-            (snap) => {
-              autoEmailMap.clear();
-              snap.docs.forEach((d) => autoEmailMap.set(d.id, d.data() as AutomationRule));
-              mergeListDocs(setAutomations, autoUidMap, autoEmailMap);
-            },
-            () => {}
-          )
-        );
+        const lowerEmail = userEmail.toLowerCase();
+        const emailQueries = lowerEmail === userEmail ? [lowerEmail] : [lowerEmail, userEmail];
+
+        for (const em of emailQueries) {
+          unsubs.push(
+            onSnapshot(
+              query(collection(db, 'access_grants'), where('email', '==', em)),
+              (snap) => {
+                if (!snap.empty) {
+                  setMyAccessGrant(snap.docs[0].data() as AccessGrant);
+                }
+              },
+              () => {}
+            ),
+            onSnapshot(
+              query(collection(db, 'entities'), where('memberEmails', 'array-contains', em)),
+              (snap) => {
+                snap.docs.forEach((d) => entEmailMap.set(d.id, d.data() as BusinessEntity));
+                mergeListDocs(setEntities, entUidMap, entEmailMap);
+              },
+              () => {}
+            ),
+            onSnapshot(
+              query(collection(db, 'leads'), where('memberEmails', 'array-contains', em)),
+              (snap) => {
+                snap.docs.forEach((d) => leadEmailMap.set(d.id, d.data() as Lead));
+                mergeListDocs(setLeads, leadUidMap, leadEmailMap);
+              },
+              () => {}
+            ),
+            onSnapshot(
+              query(collection(db, 'automations'), where('memberEmails', 'array-contains', em)),
+              (snap) => {
+                snap.docs.forEach((d) => autoEmailMap.set(d.id, d.data() as AutomationRule));
+                mergeListDocs(setAutomations, autoUidMap, autoEmailMap);
+              },
+              () => {}
+            )
+          );
+        }
       }
     }
 
@@ -303,7 +304,38 @@ function WorkspaceApp() {
     };
   }, [authReady, user, seeding, isBootAdmin]);
 
-  // Auto-sync workspace permissions once when primary admin opens the CRM
+  // Fallback for promoted Super Admins: allow direct doc(get) on known entities even before primary admin syncs
+  const isPromotedAdmin =
+    !isBootAdmin &&
+    (hasAdminRecord || userProfile?.role === 'super_admin' || myAccessGrant?.role === 'super_admin');
+
+  useEffect(() => {
+    if (!authReady || !user || seeding || !isPromotedAdmin) return;
+    const knownEntityIds = ['simply-biz', 'simplybiznest', 'venturezone'];
+    const fallbackMap = new Map<string, BusinessEntity>();
+    const unsubs = knownEntityIds.map((entId) =>
+      onSnapshot(
+        doc(db, 'entities', entId),
+        (snap) => {
+          if (snap.exists()) {
+            fallbackMap.set(snap.id, snap.data() as BusinessEntity);
+            setEntities((prev) => {
+              const merged = new Map<string, BusinessEntity>();
+              prev.forEach((e) => merged.set(e.id, e));
+              fallbackMap.forEach((e, id) => merged.set(id, e));
+              return Array.from(merged.values());
+            });
+          }
+        },
+        () => {}
+      )
+    );
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [authReady, user, seeding, isPromotedAdmin]);
+
+  // Auto-sync workspace permissions whenever primary admin opens CRM or users/grants update
   const triggerWorkspaceSync = useCallback(async () => {
     if (!user || !user.email || !isBootAdmin) return;
     try {
@@ -313,12 +345,28 @@ function WorkspaceApp() {
     }
   }, [user, isBootAdmin]);
 
+  const adminSyncSignature = useMemo(() => {
+    if (!isBootAdmin || entities.length === 0) return '';
+    const uSig = usersList
+      .map((u) => `${u.uid}:${u.role}:${(u.allowedEntityIds || []).join(',')}`)
+      .sort()
+      .join(';');
+    const gSig = accessGrants
+      .map((g) => `${g.id}:${g.status}:${g.role}:${g.userUid || ''}:${(g.allowedEntityIds || []).join(',')}`)
+      .sort()
+      .join(';');
+    return `${entities.length}|${uSig}|${gSig}`;
+  }, [isBootAdmin, entities.length, usersList, accessGrants]);
+
   useEffect(() => {
-    if (!authReady || !user || seeding || !isBootAdmin || entities.length === 0) return;
-    if (syncedOnceRef.current) return;
-    syncedOnceRef.current = true;
-    triggerWorkspaceSync();
-  }, [authReady, user, seeding, isBootAdmin, entities.length, triggerWorkspaceSync]);
+    if (!authReady || !user || seeding || !adminSyncSignature) return;
+    if (lastSyncSigRef.current === adminSyncSignature) return;
+    lastSyncSigRef.current = adminSyncSignature;
+    const timer = setTimeout(() => {
+      triggerWorkspaceSync();
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [authReady, user, seeding, adminSyncSignature, triggerWorkspaceSync]);
 
   const effectiveRole: UserRole = useMemo(() => {
     if (isBootAdmin || hasAdminRecord) return 'super_admin';
@@ -357,10 +405,19 @@ function WorkspaceApp() {
 
     let cancelled = false;
     const drainPending = async () => {
+      if (drainingRef.current) return;
+      drainingRef.current = true;
       try {
         const headers = await getAuthBearerHeader();
         const resp = await fetch('/api/webhooks/pending', { headers });
-        if (!resp.ok || cancelled) return;
+        if (!resp.ok) {
+          if (!cancelled && resp.status === 401) {
+            setWebhookSyncError('Webhook queue auth check returned 401 — verify Vercel deployment & Firebase config.');
+          }
+          return;
+        }
+        if (cancelled) return;
+        setWebhookSyncError(null);
         const data = (await resp.json()) as {
           items?: Array<{
             receiptId: string;
@@ -382,61 +439,84 @@ function WorkspaceApp() {
         if (items.length === 0) return;
 
         const ackIds: string[] = [];
+        const safeStr = (val: unknown, fallback: string, minLen: number, maxLen: number) => {
+          const s = typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
+          return s.length >= minLen ? s : fallback;
+        };
+
         for (const item of items) {
-          const entityObj =
-            scopedEntities.find((e) => e.slug === item.entitySlug) || scopedEntities[0];
-          if (!entityObj) continue;
-          const leadId = `lead_${item.receiptId}`;
-          const memberUids = Array.from(
-            new Set([...(entityObj.memberUids || []), user.uid])
-          ).slice(0, 30);
-          const memberEmails = Array.from(new Set(entityObj.memberEmails || [])).slice(0, 30);
+          try {
+            const entityObj =
+              scopedEntities.find((e) => e.slug === item.entitySlug) || scopedEntities[0];
+            if (!entityObj) continue;
+            const leadId = `lead_${item.receiptId}`;
+            const memberUids = Array.from(
+              new Set([...(entityObj.memberUids || []), user.uid].filter((v) => typeof v === 'string' && v.trim().length > 0))
+            )
+              .map((v) => v.trim().slice(0, 128))
+              .slice(0, 30);
+            const memberEmails = Array.from(
+              new Set((entityObj.memberEmails || []).filter((v) => typeof v === 'string' && v.trim().length > 0))
+            )
+              .map((v) => v.trim().slice(0, 160))
+              .slice(0, 30);
 
-          const newLead: Lead = {
-            id: leadId,
-            entityId: entityObj.id,
-            entityName: entityObj.name,
-            companyName: item.normalizedLead.companyName,
-            contactName: item.normalizedLead.contactName,
-            email: item.normalizedLead.email,
-            phone: item.normalizedLead.phone,
-            stage: 'new_lead',
-            dealValueAed: item.normalizedLead.dealValueAed,
-            jurisdiction: item.normalizedLead.jurisdiction,
-            serviceType: item.normalizedLead.serviceType,
-            sourceChannel: item.normalizedLead.sourceChannel,
-            assignedToUid: user.uid,
-            assignedToName: user.displayName || user.email || 'Advisor',
-            department: 'Sales & Advisory',
-            priority: 'high',
-            nextFollowUpAt: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
-            notes: item.normalizedLead.notes,
-            memberUids,
-            memberEmails,
-            ownerId: user.uid,
-          };
+            const assigneeName = safeStr(user.displayName || user.email, 'Advisor', 2, 120);
+            const dealNum = Number(item.normalizedLead.dealValueAed);
 
-          await setDoc(doc(db, 'leads', leadId), {
-            ...newLead,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          ackIds.push(item.receiptId);
-          dispatchNotification({
-            title: `New Website Lead: ${item.normalizedLead.companyName}`,
-            message: `${item.normalizedLead.sourceChannel} -> ${entityObj.name}`,
-            type: 'lead',
-            entityId: entityObj.id,
-          });
+            const newLead: Lead = {
+              id: leadId,
+              entityId: entityObj.id,
+              entityName: safeStr(entityObj.name, 'VentureZone UAE', 2, 100),
+              companyName: safeStr(item.normalizedLead.companyName, 'Website Inquiry', 1, 140),
+              contactName: safeStr(item.normalizedLead.contactName, 'Website Visitor', 1, 120),
+              email: safeStr(item.normalizedLead.email, 'not-provided@website-form.local', 3, 160),
+              phone: safeStr(item.normalizedLead.phone, 'Not provided', 3, 40),
+              stage: 'new_lead',
+              dealValueAed: Number.isFinite(dealNum) && dealNum >= 0 && dealNum <= 100000000 ? dealNum : 28500,
+              jurisdiction: safeStr(item.normalizedLead.jurisdiction, 'Dubai Mainland', 2, 80),
+              serviceType: safeStr(item.normalizedLead.serviceType, 'Company Formation', 2, 120),
+              sourceChannel: safeStr(item.normalizedLead.sourceChannel, 'Organic · Website', 2, 80),
+              assignedToUid: user.uid,
+              assignedToName: assigneeName,
+              department: 'Sales & Advisory',
+              priority: 'high',
+              nextFollowUpAt: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+              notes: (item.normalizedLead.notes || '').slice(0, 2000),
+              memberUids,
+              memberEmails,
+              ownerId: user.uid,
+            };
 
-          runMatchingAutomations({
-            trigger: 'lead_created',
-            lead: newLead,
-            automations,
-            entities: scopedEntities,
-            actorUid: user.uid,
-            onNotify: dispatchNotification,
-          });
+            await setDoc(doc(db, 'leads', leadId), {
+              ...newLead,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            ackIds.push(item.receiptId);
+            dispatchNotification({
+              title: `New Website Lead: ${newLead.companyName}`,
+              message: `${newLead.sourceChannel} -> ${entityObj.name}`,
+              type: 'lead',
+              entityId: entityObj.id,
+            });
+
+            runMatchingAutomations({
+              trigger: 'lead_created',
+              lead: newLead,
+              automations,
+              entities: scopedEntities,
+              actorUid: user.uid,
+              onNotify: dispatchNotification,
+            });
+          } catch (itemErr) {
+            console.error('Failed saving pending webhook lead to Firestore:', item.receiptId, itemErr);
+            if (!cancelled) {
+              setWebhookSyncError(
+                `Lead ${item.receiptId} could not be saved to Firestore (${itemErr instanceof Error ? itemErr.message : 'permission or validation error'}).`
+              );
+            }
+          }
         }
 
         if (ackIds.length > 0) {
@@ -446,8 +526,10 @@ function WorkspaceApp() {
             body: JSON.stringify({ receiptIds: ackIds }),
           });
         }
-      } catch {
-        // Ignore transient network failures when offline
+      } catch (err) {
+        console.error('Webhook pending drain error:', err);
+      } finally {
+        drainingRef.current = false;
       }
     };
 
@@ -513,6 +595,22 @@ function WorkspaceApp() {
           <div className="px-6 py-2 bg-amber-500/15 border-b border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-medium flex items-center gap-2">
             <WifiOff className="w-3.5 h-3.5 shrink-0" />
             <span>Offline Mode — Displaying cached deals. Updates sync automatically on reconnect.</span>
+          </div>
+        )}
+
+        {webhookSyncError && (
+          <div className="px-6 py-2 bg-rose-500/15 border-b border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-medium flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              <span>{webhookSyncError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setWebhookSyncError(null)}
+              className="text-xs underline hover:no-underline shrink-0"
+            >
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -609,7 +707,7 @@ function WorkspaceApp() {
                   currentUserName={user.displayName || userProfile?.displayName || ''}
                   effectiveRole={effectiveRole}
                   allowedEntityIds={allowedEntityIds}
-                  canManageTeamRoles={permissions.manageTeamRoles}
+                  canManageTeamRoles={permissions.manageTeamRoles && isBootAdmin}
                   isBootstrappedAdmin={isBootAdmin}
                   usersList={usersList}
                   accessGrants={accessGrants}

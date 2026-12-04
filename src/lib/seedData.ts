@@ -8,6 +8,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -528,7 +529,7 @@ export async function ensureUserAndWorkspaceSeed(
  * Ensures users granted access (via Team UI or Firebase Console) immediately see data.
  */
 export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmail: string): Promise<number> {
-  const [usersSnap, adminsSnap, grantsSnap, entitiesSnap, leadsSnap, autoSnap, fuSnap, teamSnap] =
+  const [usersSnap, adminsSnap, grantsSnap, entitiesSnap, leadsSnap, autoSnap, fuSnap, teamSnap, docsSnap, intSnap] =
     await Promise.all([
       getDocs(collection(db, 'users')),
       getDocs(collection(db, 'admins')),
@@ -538,6 +539,8 @@ export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmai
       getDocs(collection(db, 'automations')),
       getDocs(collection(db, 'followups')),
       getDocs(collection(db, 'team_directory')),
+      getDocs(collection(db, 'documents')).catch(() => null),
+      getDocs(collection(db, 'integrations')).catch(() => null),
     ]);
 
   const usersByUid = new Map<string, UserPrivateProfile>();
@@ -550,6 +553,11 @@ export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmai
 
   const adminUidSet = new Set<string>([adminUid]);
   adminsSnap.forEach((d) => adminUidSet.add(d.id));
+  for (const u of usersByUid.values()) {
+    if (u.role === 'super_admin') {
+      adminUidSet.add(u.uid);
+    }
+  }
 
   const grants = grantsSnap.docs.map((d) => d.data() as AccessGrant);
 
@@ -559,14 +567,18 @@ export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmai
     if (grant.status === 'suspended') continue;
     const matchedUser = usersByEmail.get(grant.email.toLowerCase());
     if (matchedUser) {
+      const targetEntities =
+        grant.role === 'super_admin' || !grant.allowedEntityIds?.length
+          ? ['all']
+          : grant.allowedEntityIds;
       const needsUserUpdate =
         matchedUser.role !== grant.role ||
         matchedUser.department !== grant.department ||
-        !listsEqual(matchedUser.allowedEntityIds, grant.allowedEntityIds);
+        !listsEqual(matchedUser.allowedEntityIds, targetEntities);
       if (needsUserUpdate) {
         matchedUser.role = grant.role;
         matchedUser.department = grant.department;
-        matchedUser.allowedEntityIds = grant.allowedEntityIds;
+        matchedUser.allowedEntityIds = targetEntities;
         promotionWrites.push(
           setDoc(
             doc(db, 'users', matchedUser.uid),
@@ -574,11 +586,11 @@ export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmai
               ...matchedUser,
               role: grant.role,
               department: grant.department,
-              allowedEntityIds: grant.allowedEntityIds,
+              allowedEntityIds: targetEntities,
               updatedAt: serverTimestamp(),
             },
             { merge: true }
-          )
+          ).catch((err) => console.warn('User profile sync skipped:', matchedUser.uid, err))
         );
       }
       if (grant.status !== 'active' || grant.userUid !== matchedUser.uid) {
@@ -591,21 +603,28 @@ export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmai
               updatedAt: serverTimestamp(),
             },
             { merge: true }
-          )
+          ).catch((err) => console.warn('Grant status sync skipped:', grant.id, err))
         );
       }
       if (grant.role === 'super_admin' && !adminUidSet.has(matchedUser.uid)) {
         adminUidSet.add(matchedUser.uid);
-        promotionWrites.push(
-          setDoc(doc(db, 'admins', matchedUser.uid), {
-            uid: matchedUser.uid,
-            grantedBy: adminUid,
-            createdAt: serverTimestamp(),
-          })
-        );
       }
     }
   }
+
+  // Ensure every super_admin has an /admins/{uid} record
+  for (const aUid of adminUidSet) {
+    if (!adminsSnap.docs.some((d) => d.id === aUid)) {
+      promotionWrites.push(
+        setDoc(doc(db, 'admins', aUid), {
+          uid: aUid,
+          grantedBy: adminUid,
+          createdAt: serverTimestamp(),
+        }).catch((err) => console.warn('Admin record sync skipped:', aUid, err))
+      );
+    }
+  }
+
   if (promotionWrites.length > 0) {
     await Promise.all(promotionWrites);
   }
@@ -642,7 +661,9 @@ export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmai
   // Include anyone in /users with an elevated role (or explicit allowedEntityIds)
   for (const u of usersByUid.values()) {
     const hasExplicitEntities = Array.isArray(u.allowedEntityIds) && u.allowedEntityIds.length > 0;
-    if (u.role !== 'viewer' || hasExplicitEntities) {
+    if (u.role === 'super_admin') {
+      addMemberToEntities(['all'], u.uid, u.email);
+    } else if (u.role !== 'viewer' || hasExplicitEntities) {
       addMemberToEntities(u.allowedEntityIds || ['all'], u.uid, u.email);
     }
   }
@@ -651,7 +672,8 @@ export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmai
   for (const g of grants) {
     if (g.status === 'suspended') continue;
     const matchedUser = g.userUid ? usersByUid.get(g.userUid) : usersByEmail.get(g.email.toLowerCase());
-    addMemberToEntities(g.allowedEntityIds || ['all'], matchedUser?.uid || g.userUid, g.email);
+    const targetIds = g.role === 'super_admin' || !g.allowedEntityIds?.length ? ['all'] : g.allowedEntityIds;
+    addMemberToEntities(targetIds, matchedUser?.uid || g.userUid, g.email);
   }
 
   // Global union of all active workspace UIDs/emails (for shared team_directory and 'all' automations)
@@ -664,26 +686,23 @@ export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmai
   const globalEmailArr = uniqueStrings(Array.from(globalEmails), 30);
 
   let updatedDocs = 0;
-  let batch = writeBatch(db);
-  let opsInBatch = 0;
-
-  const queueUpdate = async (ref: ReturnType<typeof doc>, data: Record<string, unknown>) => {
-    batch.update(ref, { ...data, updatedAt: serverTimestamp() });
-    opsInBatch += 1;
-    updatedDocs += 1;
-    if (opsInBatch >= 400) {
-      await batch.commit();
-      batch = writeBatch(db);
-      opsInBatch = 0;
+  const safeUpdateDoc = async (ref: ReturnType<typeof doc>, label: string, payload: Record<string, unknown>) => {
+    try {
+      await updateDoc(ref, { ...payload, updatedAt: serverTimestamp() });
+      updatedDocs += 1;
+    } catch (err) {
+      console.warn(`Skipped permission sync on ${label}:`, err);
     }
   };
+
+  const pendingOps: Array<() => Promise<void>> = [];
 
   for (const d of entitiesSnap.docs) {
     const data = d.data() as BusinessEntity;
     const nextUids = uniqueStrings(Array.from(entityUids.get(data.id) || globalUids), 30);
     const nextEmails = uniqueStrings(Array.from(entityEmails.get(data.id) || globalEmails), 30);
     if (!listsEqual(data.memberUids, nextUids) || !listsEqual(data.memberEmails, nextEmails)) {
-      await queueUpdate(d.ref, { memberUids: nextUids, memberEmails: nextEmails });
+      pendingOps.push(() => safeUpdateDoc(d.ref, `entities/${d.id}`, { memberUids: nextUids, memberEmails: nextEmails }));
     }
   }
 
@@ -692,7 +711,7 @@ export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmai
     const nextUids = uniqueStrings(Array.from(entityUids.get(data.entityId) || globalUids), 30);
     const nextEmails = uniqueStrings(Array.from(entityEmails.get(data.entityId) || globalEmails), 30);
     if (!listsEqual(data.memberUids, nextUids) || !listsEqual(data.memberEmails, nextEmails)) {
-      await queueUpdate(d.ref, { memberUids: nextUids, memberEmails: nextEmails });
+      pendingOps.push(() => safeUpdateDoc(d.ref, `leads/${d.id}`, { memberUids: nextUids, memberEmails: nextEmails }));
     }
   }
 
@@ -707,7 +726,7 @@ export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmai
         ? globalEmailArr
         : uniqueStrings(Array.from(entityEmails.get(data.entityId) || globalEmails), 30);
     if (!listsEqual(data.memberUids, nextUids) || !listsEqual(data.memberEmails, nextEmails)) {
-      await queueUpdate(d.ref, { memberUids: nextUids, memberEmails: nextEmails });
+      pendingOps.push(() => safeUpdateDoc(d.ref, `automations/${d.id}`, { memberUids: nextUids, memberEmails: nextEmails }));
     }
   }
 
@@ -715,19 +734,43 @@ export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmai
     const data = d.data() as { entityId: string; memberUids?: string[] };
     const nextUids = uniqueStrings(Array.from(entityUids.get(data.entityId) || globalUids), 30);
     if (!listsEqual(data.memberUids, nextUids)) {
-      await queueUpdate(d.ref, { memberUids: nextUids });
+      pendingOps.push(() => safeUpdateDoc(d.ref, `followups/${d.id}`, { memberUids: nextUids }));
     }
   }
 
   for (const d of teamSnap.docs) {
     const data = d.data() as { memberUids?: string[] };
     if (!listsEqual(data.memberUids, globalUidArr)) {
-      await queueUpdate(d.ref, { memberUids: globalUidArr });
+      pendingOps.push(() => safeUpdateDoc(d.ref, `team_directory/${d.id}`, { memberUids: globalUidArr }));
     }
   }
 
-  if (opsInBatch > 0) {
-    await batch.commit();
+  if (docsSnap) {
+    for (const d of docsSnap.docs) {
+      const data = d.data() as { entityId: string; memberUids?: string[] };
+      const nextUids = uniqueStrings(Array.from(entityUids.get(data.entityId) || globalUids), 30);
+      if (!listsEqual(data.memberUids, nextUids)) {
+        pendingOps.push(() => safeUpdateDoc(d.ref, `documents/${d.id}`, { memberUids: nextUids }));
+      }
+    }
+  }
+
+  if (intSnap) {
+    for (const d of intSnap.docs) {
+      const data = d.data() as { entityScope?: string; memberUids?: string[] };
+      const nextUids =
+        !data.entityScope || data.entityScope === 'all'
+          ? globalUidArr
+          : uniqueStrings(Array.from(entityUids.get(data.entityScope) || globalUids), 30);
+      if (!listsEqual(data.memberUids, nextUids)) {
+        pendingOps.push(() => safeUpdateDoc(d.ref, `integrations/${d.id}`, { memberUids: nextUids }));
+      }
+    }
+  }
+
+  // Execute in parallel batches of 20 so one bad document never rolls back others
+  for (let i = 0; i < pendingOps.length; i += 20) {
+    await Promise.all(pendingOps.slice(i, i + 20).map((fn) => fn()));
   }
 
   return updatedDocs;
@@ -750,6 +793,8 @@ export async function saveUserAccessGrant(params: {
     params.role === 'super_admin' || params.allowedEntityIds.length === 0
       ? ['all']
       : params.allowedEntityIds;
+  const rawName = (params.displayName.trim() || cleanEmail.split('@')[0] || 'Member').slice(0, 120);
+  const safeDisplayName = rawName.length >= 2 ? rawName : `${rawName} User`.slice(0, 120);
 
   // Check if a signed-in user exists with this email
   let resolvedUid = params.existingUserUid || '';
@@ -776,7 +821,7 @@ export async function saveUserAccessGrant(params: {
     {
       id: grantId,
       email: cleanEmail,
-      displayName: (params.displayName.trim() || cleanEmail.split('@')[0]).slice(0, 120),
+      displayName: safeDisplayName,
       role: params.role,
       department: params.department,
       allowedEntityIds: normalizedEntities,
@@ -793,16 +838,19 @@ export async function saveUserAccessGrant(params: {
   if (resolvedUid) {
     const effectiveRole = grantStatus === 'suspended' ? 'viewer' : params.role;
     const effectiveEntities = grantStatus === 'suspended' ? [] : normalizedEntities;
-    await setDoc(
-      doc(db, 'users', resolvedUid),
-      {
-        role: effectiveRole,
-        department: params.department,
-        allowedEntityIds: effectiveEntities,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const existingUserDoc = await getDoc(doc(db, 'users', resolvedUid));
+    if (existingUserDoc.exists()) {
+      await setDoc(
+        doc(db, 'users', resolvedUid),
+        {
+          role: effectiveRole,
+          department: params.department,
+          allowedEntityIds: effectiveEntities,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
 
     const adminRef = doc(db, 'admins', resolvedUid);
     if (effectiveRole === 'super_admin' && grantStatus !== 'suspended') {
@@ -825,7 +873,7 @@ export async function saveUserAccessGrant(params: {
       doc(db, 'team_directory', tmId),
       {
         id: tmId,
-        displayName: (params.displayName.trim() || cleanEmail.split('@')[0]).slice(0, 120),
+        displayName: safeDisplayName,
         role: effectiveRole,
         department: params.department,
         primaryEntityId:

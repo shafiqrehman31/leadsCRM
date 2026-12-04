@@ -3,9 +3,12 @@ import dotenv from 'dotenv';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import fs from 'fs';
+import { createRequire } from 'module';
 import path from 'path';
 
 dotenv.config();
+
+const require = createRequire(import.meta.url);
 
 let runtimeWebhookSecret: string | null = process.env.CRM_WEBHOOK_SECRET || null;
 
@@ -14,7 +17,19 @@ interface FirebaseConfig {
   projectId: string;
 }
 
+let cachedFirebaseConfig: FirebaseConfig | null | undefined;
+
 function loadFirebaseConfig(): FirebaseConfig | null {
+  if (cachedFirebaseConfig !== undefined) return cachedFirebaseConfig;
+  try {
+    const loaded = require('./firebase-applet-config.json') as FirebaseConfig;
+    if (loaded?.apiKey) {
+      cachedFirebaseConfig = loaded;
+      return cachedFirebaseConfig;
+    }
+  } catch {
+    // Fallback to filesystem lookup if running from a different directory layout
+  }
   try {
     const candidates = [
       path.resolve(process.cwd(), 'firebase-applet-config.json'),
@@ -24,11 +39,14 @@ function loadFirebaseConfig(): FirebaseConfig | null {
     for (const configPath of candidates) {
       if (fs.existsSync(configPath)) {
         const raw = fs.readFileSync(configPath, 'utf-8');
-        return JSON.parse(raw) as FirebaseConfig;
+        cachedFirebaseConfig = JSON.parse(raw) as FirebaseConfig;
+        return cachedFirebaseConfig;
       }
     }
+    cachedFirebaseConfig = null;
     return null;
   } catch {
+    cachedFirebaseConfig = null;
     return null;
   }
 }
@@ -120,7 +138,123 @@ interface QueuedLeadItem {
   };
 }
 
+const TMP_QUEUE_PATH = '/tmp/emirates_crm_pending_leads.json';
+const KV_HASH_KEY = 'emirates_crm:pending_leads';
 const pendingWebhookLeads: QueuedLeadItem[] = [];
+const recentLeadFingerprints = new Map<string, number>();
+
+function getKvRestConfig(): { url: string; token: string } | null {
+  const rawUrl = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').trim();
+  const token = (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
+  if (!rawUrl || !token) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return null;
+    return { url: rawUrl.replace(/\/$/, ''), token };
+  } catch {
+    return null;
+  }
+}
+
+async function runKvCommand<T = unknown>(command: Array<string>): Promise<T | null> {
+  const kv = getKvRestConfig();
+  if (!kv) return null;
+  try {
+    const resp = await fetch(kv.url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${kv.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(command),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { result?: T };
+    return data.result ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readTmpQueue(): QueuedLeadItem[] {
+  try {
+    if (!fs.existsSync(TMP_QUEUE_PATH)) return [];
+    const parsed = JSON.parse(fs.readFileSync(TMP_QUEUE_PATH, 'utf-8'));
+    return Array.isArray(parsed) ? (parsed as QueuedLeadItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeTmpQueue(items: QueuedLeadItem[]) {
+  try {
+    fs.writeFileSync(TMP_QUEUE_PATH, JSON.stringify(items.slice(-100)), 'utf-8');
+  } catch {
+    // Ignore read-only filesystem environments
+  }
+}
+
+function hydrateMemoryFromTmp() {
+  if (pendingWebhookLeads.length > 0) return;
+  const fromTmp = readTmpQueue();
+  if (fromTmp.length > 0) {
+    pendingWebhookLeads.push(...fromTmp.slice(-100));
+  }
+}
+
+async function enqueuePendingLead(item: QueuedLeadItem): Promise<void> {
+  if (getKvRestConfig()) {
+    await runKvCommand(['HSET', KV_HASH_KEY, item.receiptId, JSON.stringify(item)]);
+  }
+  hydrateMemoryFromTmp();
+  if (pendingWebhookLeads.length >= 100) {
+    pendingWebhookLeads.shift();
+  }
+  pendingWebhookLeads.push(item);
+  writeTmpQueue(pendingWebhookLeads);
+}
+
+async function listPendingLeads(): Promise<QueuedLeadItem[]> {
+  if (getKvRestConfig()) {
+    const kvRaw = await runKvCommand<string[]>(['HGETALL', KV_HASH_KEY]);
+    if (Array.isArray(kvRaw)) {
+      const items: QueuedLeadItem[] = [];
+      for (let i = 1; i < kvRaw.length; i += 2) {
+        try {
+          const parsed = JSON.parse(kvRaw[i]) as QueuedLeadItem;
+          if (parsed?.receiptId && parsed?.normalizedLead) {
+            items.push(parsed);
+          }
+        } catch {
+          // Ignore malformed entry
+        }
+      }
+      items.sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
+      return items;
+    }
+  }
+  hydrateMemoryFromTmp();
+  return [...pendingWebhookLeads];
+}
+
+async function ackPendingLeads(receiptIds: string[]): Promise<number> {
+  if (receiptIds.length > 0 && getKvRestConfig()) {
+    await runKvCommand(['HDEL', KV_HASH_KEY, ...receiptIds]);
+  }
+  hydrateMemoryFromTmp();
+  const idSet = new Set(receiptIds);
+  for (let i = pendingWebhookLeads.length - 1; i >= 0; i--) {
+    if (idSet.has(pendingWebhookLeads[i].receiptId)) {
+      pendingWebhookLeads.splice(i, 1);
+    }
+  }
+  writeTmpQueue(pendingWebhookLeads);
+  if (getKvRestConfig()) {
+    const remainingKv = await listPendingLeads();
+    return remainingKv.length;
+  }
+  return pendingWebhookLeads.length;
+}
 
 function parseGoogleAdsOrStandardLead(
   body: Record<string, unknown>,
@@ -198,10 +332,16 @@ function parseGoogleAdsOrStandardLead(
       ? (body.attribution as Record<string, unknown>)
       : {};
 
-  const utmSource = sanitizeText(body.utm_source || attr.utm_source || attr.utmSource, 40).toLowerCase();
-  const utmMedium = sanitizeText(body.utm_medium || attr.utm_medium || attr.utmMedium, 40).toLowerCase();
+  const utmSource = sanitizeText(
+    body.utm_source || body.utmSource || attr.utm_source || attr.utmSource,
+    40
+  ).toLowerCase();
+  const utmMedium = sanitizeText(
+    body.utm_medium || body.utmMedium || attr.utm_medium || attr.utmMedium,
+    40
+  ).toLowerCase();
   const utmCampaign = sanitizeText(
-    body.utm_campaign || body.campaign_id || attr.utm_campaign || attr.utmCampaign,
+    body.utm_campaign || body.utmCampaign || body.campaign_id || attr.utm_campaign || attr.utmCampaign,
     80
   );
   const gclid = sanitizeText(body.gclid || body.gcl_id || attr.gclid, 120);
@@ -220,12 +360,13 @@ function parseGoogleAdsOrStandardLead(
   const explicitType = sanitizeText(body.sourceType || attr.sourceType, 30).toLowerCase();
 
   const isGoogleAds =
+    body.isGoogleAds === true ||
     explicitType === 'google_ads' ||
     (utmSource === 'google' && utmMedium === 'cpc') ||
     utmMedium === 'cpc' ||
     Boolean(gclid) ||
     Boolean(columns) ||
-    sanitizeText(body.sourceChannel, 60).toLowerCase().includes('google ads');
+    sanitizeText(body.sourceChannel || body.leadChannel, 60).toLowerCase().includes('google ads');
 
   const defaultDomain =
     entitySlug === 'venturezone'
@@ -247,15 +388,19 @@ function parseGoogleAdsOrStandardLead(
     : `Organic · ${pageRef}`.slice(0, 80);
 
   const formLabel = sanitizeText(body.formLabel || body.formName, 80);
+  const refCode = sanitizeText(body.trackingCode || body.leadRef || body.inquiryId, 60);
   const packageName = sanitizeText(body.packageName, 100);
   const businessActivity = sanitizeText(body.businessActivity, 100);
+  const serviceInterest = sanitizeText(body.serviceInterest, 120);
   const visaCount = body.visaCount !== undefined ? sanitizeText(String(body.visaCount), 16) : '';
 
   const attributionParts: string[] = [
     isGoogleAds ? 'Channel: Google Ads' : 'Channel: Organic Website Form',
     `Form Page: ${landingUrl || `https://${defaultDomain}/`}`,
   ];
+  if (refCode) attributionParts.push(`Ref: ${refCode}`);
   if (formLabel) attributionParts.push(`Form: ${formLabel}`);
+  if (serviceInterest) attributionParts.push(`Interest: ${serviceInterest}`);
   if (packageName) attributionParts.push(`Package: ${packageName}`);
   if (businessActivity) attributionParts.push(`Activity: ${businessActivity}`);
   if (visaCount) attributionParts.push(`Visas: ${visaCount}`);
@@ -271,10 +416,13 @@ function parseGoogleAdsOrStandardLead(
     .join('\n')
     .slice(0, 2000);
 
-  const jurisdiction = sanitizeText(body.jurisdiction || body.zone || body.authority, 80) || 'Dubai Mainland';
-  const serviceType =
-    sanitizeText(body.serviceType || body.service || body.packageName || body.formLabel, 120) ||
-    'Company Formation';
+  const rawJurisdiction = sanitizeText(body.jurisdiction || body.zone || body.authority, 80);
+  const jurisdiction = rawJurisdiction.length >= 2 ? rawJurisdiction : 'Dubai Mainland';
+  const rawServiceType = sanitizeText(
+    body.serviceType || body.serviceInterest || body.service || body.packageName || body.formLabel,
+    120
+  );
+  const serviceType = rawServiceType.length >= 2 ? rawServiceType : 'Company Formation';
   const rawValue = Number(body.dealValueAed ?? body.estimatedTotalAed ?? body.estimatedValueAed ?? body.valueAed);
   const dealValueAed =
     Number.isFinite(rawValue) && rawValue >= 0 && rawValue <= 100000000 ? rawValue : 28500;
@@ -321,20 +469,27 @@ export function createApiApp() {
     next();
   });
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
+    const items = await listPendingLeads();
     res.json({
       status: 'ok',
       timestamp: new Date().toISOString(),
       supportedEntities: ['simply-biz', 'simplybiznest', 'venturezone'],
       webhookConfigured: Boolean(runtimeWebhookSecret),
-      pendingQueueCount: pendingWebhookLeads.length,
+      firebaseConfigLoaded: Boolean(loadFirebaseConfig()?.apiKey),
+      durableQueue: getKvRestConfig() ? 'kv' : 'memory',
+      pendingQueueCount: items.length,
     });
   });
 
-  app.get('/api/webhooks/config', requireAuth, (_req, res) => {
+  app.get('/api/webhooks/config', requireAuth, async (_req, res) => {
+    const items = await listPendingLeads();
     res.json({
       configured: Boolean(runtimeWebhookSecret),
       envConfigured: Boolean(process.env.CRM_WEBHOOK_SECRET),
+      firebaseConfigLoaded: Boolean(loadFirebaseConfig()?.apiKey),
+      durableQueue: getKvRestConfig() ? 'kv' : 'memory',
+      pendingQueueCount: items.length,
       publicAppUrl: process.env.APP_URL || null,
     });
   });
@@ -402,6 +557,23 @@ export function createApiApp() {
       return;
     }
 
+    const refCode = sanitizeText(body.trackingCode || body.leadRef || body.inquiryId, 60);
+    const dedupeSig = `${entitySlug}|${refCode || `${normalizedLead.email}|${normalizedLead.phone}`}`.toLowerCase();
+    const nowMs = Date.now();
+    for (const [k, ts] of recentLeadFingerprints.entries()) {
+      if (nowMs - ts > 15000) recentLeadFingerprints.delete(k);
+    }
+
+    if (authMode === 'secret' && recentLeadFingerprints.has(dedupeSig)) {
+      res.status(200).json({
+        duplicateIgnored: true,
+        queuedForLiveSync: false,
+        entitySlug,
+        normalizedLead,
+      });
+      return;
+    }
+
     const receiptId = `wh_${crypto.randomBytes(6).toString('hex')}`;
     const item: QueuedLeadItem = {
       receiptId,
@@ -411,10 +583,8 @@ export function createApiApp() {
     };
 
     if (authMode === 'secret') {
-      if (pendingWebhookLeads.length >= 100) {
-        pendingWebhookLeads.shift();
-      }
-      pendingWebhookLeads.push(item);
+      recentLeadFingerprints.set(dedupeSig, nowMs);
+      await enqueuePendingLead(item);
     }
 
     res.status(201).json({
@@ -429,6 +599,8 @@ export function createApiApp() {
       ok: true,
       entitySlug: slug,
       webhookConfigured: Boolean(runtimeWebhookSecret),
+      firebaseConfigLoaded: Boolean(loadFirebaseConfig()?.apiKey),
+      durableQueue: getKvRestConfig() ? 'kv' : 'memory',
       methodRequired: 'POST',
       message: 'CRM webhook endpoint is active. Send a POST request with X-CRM-Webhook-Secret to submit leads.',
     });
@@ -439,22 +611,18 @@ export function createApiApp() {
   app.post('/api/webhooks/leads', handleInboundWebhook);
   app.post('/api/webhooks/leads/:entitySlug', handleInboundWebhook);
 
-  app.get('/api/webhooks/pending', requireAuth, (_req, res) => {
-    res.json({ items: pendingWebhookLeads });
+  app.get('/api/webhooks/pending', requireAuth, async (_req, res) => {
+    const items = await listPendingLeads();
+    res.json({ items });
   });
 
-  app.post('/api/webhooks/ack', requireAuth, (req: Request, res: Response) => {
+  app.post('/api/webhooks/ack', requireAuth, async (req: Request, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const receiptIds = Array.isArray(body.receiptIds)
       ? body.receiptIds.filter((id): id is string => typeof id === 'string')
       : [];
-    const idSet = new Set(receiptIds);
-    for (let i = pendingWebhookLeads.length - 1; i >= 0; i--) {
-      if (idSet.has(pendingWebhookLeads[i].receiptId)) {
-        pendingWebhookLeads.splice(i, 1);
-      }
-    }
-    res.json({ remaining: pendingWebhookLeads.length });
+    const remaining = await ackPendingLeads(receiptIds);
+    res.json({ remaining });
   });
 
   app.post('/api/sync/accounting', requireAuth, (req: AuthenticatedRequest, res: Response) => {

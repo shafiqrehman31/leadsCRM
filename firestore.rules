@@ -61,7 +61,7 @@ service cloud.firestore {
       return isSignedIn() && (
         data.ownerId == request.auth.uid
         || (data.keys().hasAny(['memberUids']) && data.memberUids is list && request.auth.uid in data.memberUids)
-        || (data.keys().hasAny(['memberEmails']) && data.memberEmails is list && ('email' in request.auth.token) && request.auth.token.email is string && request.auth.token.email in data.memberEmails)
+        || (data.keys().hasAny(['memberEmails']) && data.memberEmails is list && ('email' in request.auth.token) && request.auth.token.email is string && (request.auth.token.email in data.memberEmails || request.auth.token.email.lower() in data.memberEmails))
       );
     }
 
@@ -543,12 +543,12 @@ service cloud.firestore {
     }
 
     match /access_grants/{grantId} {
-      allow get: if isValidId(grantId) && (isAdmin() || (isSignedIn() && ('email' in request.auth.token) && request.auth.token.email is string && existing().email == request.auth.token.email));
+      allow get: if isValidId(grantId) && (isAdmin() || (isSignedIn() && ('email' in request.auth.token) && request.auth.token.email is string && (existing().email == request.auth.token.email || existing().email == request.auth.token.email.lower())));
       allow list: if isBootstrappedAdmin()
         || (isSignedIn() && (
           existing().ownerId == request.auth.uid
           || (existing().keys().hasAny(['adminUids']) && existing().adminUids is list && request.auth.uid in existing().adminUids)
-          || (('email' in request.auth.token) && request.auth.token.email is string && existing().email == request.auth.token.email)
+          || (('email' in request.auth.token) && request.auth.token.email is string && (existing().email == request.auth.token.email || existing().email == request.auth.token.email.lower()))
         ));
       allow create: if isSignedIn()
         && isValidId(grantId)

@@ -244,7 +244,7 @@ export const TeamRBACView: React.FC<TeamRBACViewProps> = ({
           </p>
         </div>
 
-        {canManageTeamRoles && (
+        {canManageTeamRoles ? (
           <button
             type="button"
             disabled={syncing}
@@ -254,7 +254,11 @@ export const TeamRBACView: React.FC<TeamRBACViewProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
             <span>{syncing ? 'Syncing...' : 'Sync Firebase Permissions'}</span>
           </button>
-        )}
+        ) : effectiveRole === 'super_admin' && !isBootstrappedAdmin ? (
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Role grants &amp; user sync are managed by primary admin.
+          </span>
+        ) : null}
       </div>
 
       {feedback && (
