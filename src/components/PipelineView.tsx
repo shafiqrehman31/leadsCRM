@@ -34,6 +34,7 @@ interface PipelineViewProps {
   selectedEntityId: string;
   onSelectEntity: (entityId: string) => void;
   userUid: string;
+  userEmail?: string;
   userName: string;
   canWrite: boolean;
   isAdmin: boolean;
@@ -100,6 +101,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
   selectedEntityId,
   onSelectEntity,
   userUid,
+  userEmail,
   userName,
   canWrite,
   isAdmin,
@@ -283,8 +285,18 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
     const combinedNotes = [notes.trim(), channelNote].filter(Boolean).join('\n').slice(0, FIELD_LIMITS.notesMax);
 
     const leadId = `lead_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const memberUids = Array.from(new Set([...(entityObj.memberUids || []), userUid])).slice(0, 30);
-    const memberEmails = Array.from(new Set(entityObj.memberEmails || [])).slice(0, 30);
+    const memberUids = Array.from(new Set([...(entityObj.memberUids || []), userUid].filter(Boolean))).slice(0, 30);
+    const memberEmails = Array.from(
+      new Set(
+        [
+          ...(entityObj.memberEmails || []),
+          userEmail || '',
+          userEmail ? userEmail.toLowerCase() : '',
+        ].filter(Boolean)
+      )
+    ).slice(0, 30);
+    const trimmedAdvisor = (userName || 'Advisor').trim().slice(0, 120);
+    const safeAdvisor = trimmedAdvisor.length >= 2 ? trimmedAdvisor : 'Advisor';
     const newLeadRecord: Lead = {
       id: leadId,
       entityId: entityObj.id,
@@ -299,7 +311,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
       serviceType: 'Company Formation',
       sourceChannel,
       assignedToUid: userUid,
-      assignedToName: (userName || 'Advisor').slice(0, 120),
+      assignedToName: safeAdvisor,
       department: 'Sales & Advisory',
       priority: 'medium',
       nextFollowUpAt: new Date(Date.now() + 86400000).toISOString().slice(0, 10),

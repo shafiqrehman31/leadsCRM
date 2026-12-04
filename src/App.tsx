@@ -34,7 +34,7 @@ import {
 } from './lib/firebase';
 import {
   ensureUserAndWorkspaceSeed,
-  syncWorkspaceAccessPermissions,
+  syncWorkspaceAccessPermissionsDetailed,
 } from './lib/seedData';
 import {
   AccessGrant,
@@ -73,6 +73,8 @@ function WorkspaceApp() {
   const [usersList, setUsersList] = useState<UserPrivateProfile[]>([]);
   const [accessGrants, setAccessGrants] = useState<AccessGrant[]>([]);
   const [webhookSyncError, setWebhookSyncError] = useState<string | null>(null);
+  const [firestoreWarning, setFirestoreWarning] = useState<string | null>(null);
+  const [leadsListenerSettled, setLeadsListenerSettled] = useState(false);
 
   const lastSyncSigRef = useRef<string>('');
   const drainingRef = useRef(false);
@@ -94,6 +96,13 @@ function WorkspaceApp() {
     testConnection();
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       lastSyncSigRef.current = '';
+      setFirestoreWarning(null);
+      setLeadsListenerSettled(false);
+      setEntities([]);
+      setLeads([]);
+      setUserProfile(null);
+      setMyAccessGrant(null);
+      setHasAdminRecord(false);
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser && nextUser.email) {
@@ -121,14 +130,14 @@ function WorkspaceApp() {
     const uid = user.uid;
     const userEmail = user.email || '';
 
-    const mergeListDocs = <T extends { id: string }>(
+    const mergeMaps = <T extends { id: string }>(
       setList: React.Dispatch<React.SetStateAction<T[]>>,
-      uidMap: Map<string, T>,
-      emailMap: Map<string, T>
+      ...maps: Array<Map<string, T>>
     ) => {
       const merged = new Map<string, T>();
-      uidMap.forEach((v, k) => merged.set(k, v));
-      emailMap.forEach((v, k) => merged.set(k, v));
+      for (const m of maps) {
+        m.forEach((v, k) => merged.set(k, v));
+      }
       setList(Array.from(merged.values()));
     };
 
@@ -143,7 +152,10 @@ function WorkspaceApp() {
             setUserProfile(snap.data() as UserPrivateProfile);
           }
         },
-        (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
+        (err) => {
+          console.error('Firestore users GET error:', err);
+          setFirestoreWarning(`Unable to read your user profile (${err.message}).`);
+        }
       )
     );
 
@@ -154,7 +166,6 @@ function WorkspaceApp() {
           setHasAdminRecord(snap.exists());
         },
         () => {
-          // Non-admins receive permission or missing doc gracefully
           setHasAdminRecord(false);
         }
       )
@@ -169,7 +180,10 @@ function WorkspaceApp() {
         ),
         onSnapshot(
           collection(db, 'leads'),
-          (snap) => setLeads(snap.docs.map((d) => d.data() as Lead)),
+          (snap) => {
+            setLeads(snap.docs.map((d) => d.data() as Lead));
+            setLeadsListenerSettled(true);
+          },
           (err) => handleFirestoreError(err, OperationType.LIST, 'leads')
         ),
         onSnapshot(
@@ -203,13 +217,30 @@ function WorkspaceApp() {
         )
       );
     } else {
-      // Authorized team members query via memberUids + pre-login memberEmails fallback
+      // Authorized team members query via memberUids + memberEmails + ownerId + assignedToUid
       const entUidMap = new Map<string, BusinessEntity>();
       const entEmailMap = new Map<string, BusinessEntity>();
+      const entOwnerMap = new Map<string, BusinessEntity>();
       const leadUidMap = new Map<string, Lead>();
       const leadEmailMap = new Map<string, Lead>();
+      const leadAssignedMap = new Map<string, Lead>();
+      const leadOwnerMap = new Map<string, Lead>();
       const autoUidMap = new Map<string, AutomationRule>();
       const autoEmailMap = new Map<string, AutomationRule>();
+
+      const syncLeadsMerged = () => {
+        mergeMaps(setLeads, leadUidMap, leadEmailMap, leadAssignedMap, leadOwnerMap);
+        setLeadsListenerSettled(true);
+      };
+
+      const onListenerError = (label: string) => (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(`Firestore LIST warning (${label}):`, msg);
+        setFirestoreWarning(`Firestore access check on "${label}": ${msg}`);
+        if (label.startsWith('leads')) {
+          setLeadsListenerSettled(true);
+        }
+      };
 
       unsubs.push(
         onSnapshot(
@@ -217,32 +248,59 @@ function WorkspaceApp() {
           (snap) => {
             entUidMap.clear();
             snap.docs.forEach((d) => entUidMap.set(d.id, d.data() as BusinessEntity));
-            mergeListDocs(setEntities, entUidMap, entEmailMap);
+            mergeMaps(setEntities, entUidMap, entEmailMap, entOwnerMap);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'entities')
+          onListenerError('entities (memberUids)')
+        ),
+        onSnapshot(
+          query(collection(db, 'entities'), where('ownerId', '==', uid)),
+          (snap) => {
+            entOwnerMap.clear();
+            snap.docs.forEach((d) => entOwnerMap.set(d.id, d.data() as BusinessEntity));
+            mergeMaps(setEntities, entUidMap, entEmailMap, entOwnerMap);
+          },
+          onListenerError('entities (ownerId)')
         ),
         onSnapshot(
           query(collection(db, 'leads'), where('memberUids', 'array-contains', uid)),
           (snap) => {
             leadUidMap.clear();
             snap.docs.forEach((d) => leadUidMap.set(d.id, d.data() as Lead));
-            mergeListDocs(setLeads, leadUidMap, leadEmailMap);
+            syncLeadsMerged();
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'leads')
+          onListenerError('leads (memberUids)')
+        ),
+        onSnapshot(
+          query(collection(db, 'leads'), where('assignedToUid', '==', uid)),
+          (snap) => {
+            leadAssignedMap.clear();
+            snap.docs.forEach((d) => leadAssignedMap.set(d.id, d.data() as Lead));
+            syncLeadsMerged();
+          },
+          onListenerError('leads (assignedToUid)')
+        ),
+        onSnapshot(
+          query(collection(db, 'leads'), where('ownerId', '==', uid)),
+          (snap) => {
+            leadOwnerMap.clear();
+            snap.docs.forEach((d) => leadOwnerMap.set(d.id, d.data() as Lead));
+            syncLeadsMerged();
+          },
+          onListenerError('leads (ownerId)')
         ),
         onSnapshot(
           query(collection(db, 'automations'), where('memberUids', 'array-contains', uid)),
           (snap) => {
             autoUidMap.clear();
             snap.docs.forEach((d) => autoUidMap.set(d.id, d.data() as AutomationRule));
-            mergeListDocs(setAutomations, autoUidMap, autoEmailMap);
+            mergeMaps(setAutomations, autoUidMap, autoEmailMap);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'automations')
+          onListenerError('automations (memberUids)')
         ),
         onSnapshot(
           query(collection(db, 'team_directory'), where('memberUids', 'array-contains', uid)),
           (snap) => setTeamMembers(snap.docs.map((d) => d.data() as TeamDirectoryMember)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'team_directory')
+          onListenerError('team_directory (memberUids)')
         ),
         onSnapshot(
           query(collection(db, 'notifications'), where('recipientUid', '==', uid)),
@@ -251,51 +309,49 @@ function WorkspaceApp() {
             items.sort((a, b) => (a.read === b.read ? 0 : a.read ? 1 : -1));
             setNotifications(items);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
+          () => {}
         )
       );
 
       if (userEmail) {
-        const lowerEmail = userEmail.toLowerCase();
-        const emailQueries = lowerEmail === userEmail ? [lowerEmail] : [lowerEmail, userEmail];
-
-        for (const em of emailQueries) {
-          unsubs.push(
-            onSnapshot(
-              query(collection(db, 'access_grants'), where('email', '==', em)),
-              (snap) => {
-                if (!snap.empty) {
-                  setMyAccessGrant(snap.docs[0].data() as AccessGrant);
-                }
-              },
-              () => {}
-            ),
-            onSnapshot(
-              query(collection(db, 'entities'), where('memberEmails', 'array-contains', em)),
-              (snap) => {
-                snap.docs.forEach((d) => entEmailMap.set(d.id, d.data() as BusinessEntity));
-                mergeListDocs(setEntities, entUidMap, entEmailMap);
-              },
-              () => {}
-            ),
-            onSnapshot(
-              query(collection(db, 'leads'), where('memberEmails', 'array-contains', em)),
-              (snap) => {
-                snap.docs.forEach((d) => leadEmailMap.set(d.id, d.data() as Lead));
-                mergeListDocs(setLeads, leadUidMap, leadEmailMap);
-              },
-              () => {}
-            ),
-            onSnapshot(
-              query(collection(db, 'automations'), where('memberEmails', 'array-contains', em)),
-              (snap) => {
-                snap.docs.forEach((d) => autoEmailMap.set(d.id, d.data() as AutomationRule));
-                mergeListDocs(setAutomations, autoUidMap, autoEmailMap);
-              },
-              () => {}
-            )
-          );
-        }
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'access_grants'), where('email', '==', userEmail)),
+            (snap) => {
+              if (!snap.empty) {
+                setMyAccessGrant(snap.docs[0].data() as AccessGrant);
+              }
+            },
+            () => {}
+          ),
+          onSnapshot(
+            query(collection(db, 'entities'), where('memberEmails', 'array-contains', userEmail)),
+            (snap) => {
+              entEmailMap.clear();
+              snap.docs.forEach((d) => entEmailMap.set(d.id, d.data() as BusinessEntity));
+              mergeMaps(setEntities, entUidMap, entEmailMap, entOwnerMap);
+            },
+            onListenerError('entities (memberEmails)')
+          ),
+          onSnapshot(
+            query(collection(db, 'leads'), where('memberEmails', 'array-contains', userEmail)),
+            (snap) => {
+              leadEmailMap.clear();
+              snap.docs.forEach((d) => leadEmailMap.set(d.id, d.data() as Lead));
+              syncLeadsMerged();
+            },
+            onListenerError('leads (memberEmails)')
+          ),
+          onSnapshot(
+            query(collection(db, 'automations'), where('memberEmails', 'array-contains', userEmail)),
+            (snap) => {
+              autoEmailMap.clear();
+              snap.docs.forEach((d) => autoEmailMap.set(d.id, d.data() as AutomationRule));
+              mergeMaps(setAutomations, autoUidMap, autoEmailMap);
+            },
+            onListenerError('automations (memberEmails)')
+          )
+        );
       }
     }
 
@@ -339,7 +395,12 @@ function WorkspaceApp() {
   const triggerWorkspaceSync = useCallback(async () => {
     if (!user || !user.email || !isBootAdmin) return;
     try {
-      await syncWorkspaceAccessPermissions(user.uid, user.email);
+      const res = await syncWorkspaceAccessPermissionsDetailed(user.uid, user.email);
+      if (res.failedDocs > 0) {
+        setFirestoreWarning(
+          `Workspace sync updated ${res.updatedDocs} records, but ${res.failedDocs} failed (${res.lastError || 'check Firestore rules'}).`
+        );
+      }
     } catch (err) {
       console.error('Workspace access sync warning:', err);
     }
@@ -355,8 +416,8 @@ function WorkspaceApp() {
       .map((g) => `${g.id}:${g.status}:${g.role}:${g.userUid || ''}:${(g.allowedEntityIds || []).join(',')}`)
       .sort()
       .join(';');
-    return `${entities.length}|${uSig}|${gSig}`;
-  }, [isBootAdmin, entities.length, usersList, accessGrants]);
+    return `${entities.length}|${leads.length}|${uSig}|${gSig}`;
+  }, [isBootAdmin, entities.length, leads.length, usersList, accessGrants]);
 
   useEffect(() => {
     if (!authReady || !user || seeding || !adminSyncSignature) return;
@@ -456,7 +517,13 @@ function WorkspaceApp() {
               .map((v) => v.trim().slice(0, 128))
               .slice(0, 30);
             const memberEmails = Array.from(
-              new Set((entityObj.memberEmails || []).filter((v) => typeof v === 'string' && v.trim().length > 0))
+              new Set(
+                [
+                  ...(entityObj.memberEmails || []),
+                  user.email || '',
+                  user.email ? user.email.toLowerCase() : '',
+                ].filter((v) => typeof v === 'string' && v.trim().length > 0)
+              )
             )
               .map((v) => v.trim().slice(0, 160))
               .slice(0, 30);
@@ -614,6 +681,31 @@ function WorkspaceApp() {
           </div>
         )}
 
+        {firestoreWarning && (
+          <div className="px-6 py-2 bg-amber-500/15 border-b border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-medium flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              <span>{firestoreWarning}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFirestoreWarning(null)}
+              className="text-xs underline hover:no-underline shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {!isBootAdmin && leadsListenerSettled && scopedEntities.length > 0 && scopedLeads.length === 0 && !firestoreWarning && (
+          <div className="px-6 py-2 bg-sky-500/10 border-b border-sky-500/30 text-sky-800 dark:text-sky-300 text-xs flex items-center gap-2">
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              Websites loaded for <span className="font-mono font-semibold">{user.email}</span>, and 0 leads are currently synced to your account. Ask <span className="font-mono">{BOOTSTRAPPED_ADMIN_EMAIL}</span> to open <strong>Team &amp; Roles</strong> and click <strong>Sync Firebase Permissions</strong> to share all existing leads.
+            </span>
+          </div>
+        )}
+
         <main className="flex-1 p-4 sm:p-6 max-w-[1600px] w-full mx-auto overflow-y-auto">
           {seeding && scopedEntities.length === 0 ? (
             <div className="space-y-4">
@@ -647,6 +739,7 @@ function WorkspaceApp() {
                   selectedEntityId={selectedEntityId}
                   onSelectEntity={setSelectedEntityId}
                   userUid={user.uid}
+                  userEmail={user.email || ''}
                   userName={user.displayName || user.email || 'Advisor'}
                   canWrite={permissions.writeLeads}
                   isAdmin={effectiveRole === 'super_admin' || effectiveRole === 'entity_manager'}
@@ -675,6 +768,7 @@ function WorkspaceApp() {
                   entities={scopedEntities}
                   leads={scopedLeads}
                   userUid={user.uid}
+                  userEmail={user.email || ''}
                   userName={user.displayName || user.email || 'Advisor'}
                   canManageIntegrations={permissions.manageIntegrations}
                   onNotify={dispatchNotification}

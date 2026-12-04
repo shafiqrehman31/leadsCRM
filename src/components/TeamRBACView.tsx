@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import {
   saveUserAccessGrant,
-  syncWorkspaceAccessPermissions,
+  syncWorkspaceAccessPermissionsDetailed,
 } from '../lib/seedData';
 import {
   AccessGrant,
@@ -203,12 +203,20 @@ export const TeamRBACView: React.FC<TeamRBACViewProps> = ({
     setSyncing(true);
     setFeedback(null);
     try {
-      const updated = await syncWorkspaceAccessPermissions(currentUserUid, currentUserEmail);
-      setFeedback(
-        updated > 0
-          ? `Synced permissions across ${updated} workspace records. All authorized users can now view their assigned data.`
-          : 'All workspace user permissions are already synchronized.'
-      );
+      const res = await syncWorkspaceAccessPermissionsDetailed(currentUserUid, currentUserEmail);
+      if (res.failedDocs > 0) {
+        setFeedback(
+          `Synced ${res.updatedDocs} records, but ${res.failedDocs} record(s) failed (${res.lastError || 'permission/schema error'}).`
+        );
+      } else if (res.updatedDocs > 0) {
+        setFeedback(
+          `Synced permissions across ${res.updatedDocs} workspace records (${res.totalLeads} leads, ${res.totalEntities} websites). All authorized users can now view their assigned data.`
+        );
+      } else {
+        setFeedback(
+          `All ${res.totalLeads} leads and ${res.totalEntities} websites are already synchronized.`
+        );
+      }
       onRefreshWorkspace?.();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Sync failed.');

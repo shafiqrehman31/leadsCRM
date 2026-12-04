@@ -12,6 +12,7 @@ interface IntegrationsViewProps {
   entities: BusinessEntity[];
   leads: Lead[];
   userUid: string;
+  userEmail?: string;
   userName: string;
   canManageIntegrations: boolean;
   onNotify: (params: { title: string; message: string; type: 'sync' | 'lead'; entityId: string }) => void;
@@ -28,6 +29,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   entities,
   leads,
   userUid,
+  userEmail,
   userName,
   canManageIntegrations,
   onNotify,
@@ -336,13 +338,21 @@ async function sendLeadToCRM(form) {
         serviceType: data.normalizedLead.serviceType,
         sourceChannel: data.normalizedLead.sourceChannel,
         assignedToUid: userUid,
-        assignedToName: userName || 'Advisor',
+        assignedToName: (userName || 'Advisor').trim().length >= 2 ? (userName || 'Advisor').trim().slice(0, 120) : 'Advisor',
         department: 'Sales & Advisory',
         priority: 'high',
         nextFollowUpAt: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
         notes: `${data.normalizedLead.notes}\nReceipt: ${data.receiptId}`.slice(0, 2000),
-        memberUids: Array.from(new Set([...(entityObj.memberUids || []), userUid])).slice(0, 30),
-        memberEmails: Array.from(new Set(entityObj.memberEmails || [])).slice(0, 30),
+        memberUids: Array.from(new Set([...(entityObj.memberUids || []), userUid].filter(Boolean))).slice(0, 30),
+        memberEmails: Array.from(
+          new Set(
+            [
+              ...(entityObj.memberEmails || []),
+              userEmail || '',
+              userEmail ? userEmail.toLowerCase() : '',
+            ].filter(Boolean)
+          )
+        ).slice(0, 30),
         ownerId: userUid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),

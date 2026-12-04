@@ -523,12 +523,113 @@ export async function ensureUserAndWorkspaceSeed(
   }
 }
 
+export interface WorkspaceSyncResult {
+  updatedDocs: number;
+  failedDocs: number;
+  totalEntities: number;
+  totalLeads: number;
+  lastError?: string;
+}
+
+const VALID_STAGES = new Set([
+  'new_lead',
+  'contacted',
+  'not_answered',
+  'call_back',
+  'lead_closed',
+  'lead_lost',
+  'new_inquiry',
+  'discovery_kyc',
+  'proposal_sent',
+  'license_processing',
+  'closed_won',
+  'closed_lost',
+]);
+
+const VALID_DEPARTMENTS = new Set([
+  'Sales & Advisory',
+  'PRO & Government',
+  'Legal & Licensing',
+  'Accounting & Tax',
+]);
+
+const VALID_PRIORITIES = new Set(['high', 'medium', 'low']);
+
+function safeBoundStr(val: unknown, fallback: string, minLen: number, maxLen: number): string {
+  const s = typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
+  return s.length >= minLen ? s : fallback;
+}
+
+function safeValidIdStr(val: unknown, fallback: string): string {
+  if (typeof val === 'string') {
+    const trimmed = val.trim().slice(0, 128);
+    if (trimmed.length >= 2 && /^[a-zA-Z0-9_-]+$/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return fallback;
+}
+
+function buildSanitizedLeadPayload(
+  raw: Record<string, unknown>,
+  docId: string,
+  nextUids: string[],
+  nextEmails: string[],
+  fallbackUid: string
+): Record<string, unknown> {
+  const dealRaw = Number(raw.dealValueAed);
+  const dealValueAed =
+    Number.isFinite(dealRaw) && dealRaw >= 0 && dealRaw <= 100000000 ? dealRaw : 0;
+
+  const payload: Record<string, unknown> = {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : docId,
+    entityId: typeof raw.entityId === 'string' && raw.entityId ? raw.entityId : 'venturezone',
+    entityName: safeBoundStr(raw.entityName, 'VentureZone UAE', 2, 100),
+    companyName: safeBoundStr(raw.companyName, 'Website Inquiry', 1, 140),
+    contactName: safeBoundStr(raw.contactName, 'Website Visitor', 1, 120),
+    email: safeBoundStr(raw.email, 'not-provided@website-form.local', 3, 160),
+    phone: safeBoundStr(raw.phone, 'Not provided', 3, 40),
+    stage: typeof raw.stage === 'string' && VALID_STAGES.has(raw.stage) ? raw.stage : 'new_lead',
+    dealValueAed,
+    jurisdiction: safeBoundStr(raw.jurisdiction, 'Dubai Mainland', 2, 80),
+    serviceType: safeBoundStr(raw.serviceType, 'Company Formation', 2, 120),
+    sourceChannel: safeBoundStr(raw.sourceChannel, 'Organic · Website', 2, 80),
+    assignedToUid: safeValidIdStr(raw.assignedToUid, fallbackUid),
+    assignedToName: safeBoundStr(raw.assignedToName, 'Advisor', 2, 120),
+    department:
+      typeof raw.department === 'string' && VALID_DEPARTMENTS.has(raw.department)
+        ? raw.department
+        : 'Sales & Advisory',
+    priority:
+      typeof raw.priority === 'string' && VALID_PRIORITIES.has(raw.priority)
+        ? raw.priority
+        : 'medium',
+    memberUids: nextUids,
+    memberEmails: nextEmails,
+    ownerId: typeof raw.ownerId === 'string' && raw.ownerId ? raw.ownerId : fallbackUid,
+    createdAt: raw.createdAt || serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (typeof raw.nextFollowUpAt === 'string') {
+    payload.nextFollowUpAt = raw.nextFollowUpAt.slice(0, 40);
+  }
+  if (typeof raw.notes === 'string') {
+    payload.notes = raw.notes.slice(0, 2000);
+  }
+
+  return payload;
+}
+
 /**
  * Synchronizes memberUids and memberEmails across workspace collections
  * based on /users, /admins, and /access_grants.
  * Ensures users granted access (via Team UI or Firebase Console) immediately see data.
  */
-export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmail: string): Promise<number> {
+export async function syncWorkspaceAccessPermissionsDetailed(
+  adminUid: string,
+  adminEmail: string
+): Promise<WorkspaceSyncResult> {
   const [usersSnap, adminsSnap, grantsSnap, entitiesSnap, leadsSnap, autoSnap, fuSnap, teamSnap, docsSnap, intSnap] =
     await Promise.all([
       getDocs(collection(db, 'users')),
@@ -686,11 +787,33 @@ export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmai
   const globalEmailArr = uniqueStrings(Array.from(globalEmails), 30);
 
   let updatedDocs = 0;
-  const safeUpdateDoc = async (ref: ReturnType<typeof doc>, label: string, payload: Record<string, unknown>) => {
+  let failedDocs = 0;
+  let lastError: string | undefined;
+
+  const safeUpdateDoc = async (
+    ref: ReturnType<typeof doc>,
+    label: string,
+    payload: Record<string, unknown>,
+    fallbackHeal?: () => Promise<void>
+  ) => {
     try {
       await updateDoc(ref, { ...payload, updatedAt: serverTimestamp() });
       updatedDocs += 1;
     } catch (err) {
+      if (fallbackHeal) {
+        try {
+          await fallbackHeal();
+          updatedDocs += 1;
+          return;
+        } catch (healErr) {
+          failedDocs += 1;
+          lastError = healErr instanceof Error ? healErr.message : String(healErr);
+          console.warn(`Permission sync + heal failed on ${label}:`, healErr);
+          return;
+        }
+      }
+      failedDocs += 1;
+      lastError = err instanceof Error ? err.message : String(err);
       console.warn(`Skipped permission sync on ${label}:`, err);
     }
   };
@@ -707,11 +830,24 @@ export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmai
   }
 
   for (const d of leadsSnap.docs) {
-    const data = d.data() as { entityId: string; memberUids?: string[]; memberEmails?: string[] };
-    const nextUids = uniqueStrings(Array.from(entityUids.get(data.entityId) || globalUids), 30);
-    const nextEmails = uniqueStrings(Array.from(entityEmails.get(data.entityId) || globalEmails), 30);
-    if (!listsEqual(data.memberUids, nextUids) || !listsEqual(data.memberEmails, nextEmails)) {
-      pendingOps.push(() => safeUpdateDoc(d.ref, `leads/${d.id}`, { memberUids: nextUids, memberEmails: nextEmails }));
+    const raw = d.data() as Record<string, unknown>;
+    const entityId = typeof raw.entityId === 'string' ? raw.entityId : '';
+    const memberUids = Array.isArray(raw.memberUids) ? (raw.memberUids as string[]) : undefined;
+    const memberEmails = Array.isArray(raw.memberEmails) ? (raw.memberEmails as string[]) : undefined;
+    const nextUids = uniqueStrings(Array.from(entityUids.get(entityId) || globalUids), 30);
+    const nextEmails = uniqueStrings(Array.from(entityEmails.get(entityId) || globalEmails), 30);
+    if (!listsEqual(memberUids, nextUids) || !listsEqual(memberEmails, nextEmails)) {
+      pendingOps.push(() =>
+        safeUpdateDoc(
+          d.ref,
+          `leads/${d.id}`,
+          { memberUids: nextUids, memberEmails: nextEmails },
+          async () => {
+            const repaired = buildSanitizedLeadPayload(raw, d.id, nextUids, nextEmails, adminUid);
+            await setDoc(d.ref, repaired);
+          }
+        )
+      );
     }
   }
 
@@ -773,7 +909,18 @@ export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmai
     await Promise.all(pendingOps.slice(i, i + 20).map((fn) => fn()));
   }
 
-  return updatedDocs;
+  return {
+    updatedDocs,
+    failedDocs,
+    totalEntities: entitiesSnap.size,
+    totalLeads: leadsSnap.size,
+    lastError,
+  };
+}
+
+export async function syncWorkspaceAccessPermissions(adminUid: string, adminEmail: string): Promise<number> {
+  const result = await syncWorkspaceAccessPermissionsDetailed(adminUid, adminEmail);
+  return result.updatedDocs;
 }
 
 export async function saveUserAccessGrant(params: {

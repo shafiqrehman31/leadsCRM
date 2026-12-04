@@ -65,6 +65,14 @@ service cloud.firestore {
       );
     }
 
+    function isListMember(data) {
+      return isSignedIn() && (
+        data.ownerId == request.auth.uid
+        || request.auth.uid in data.memberUids
+        || (('email' in request.auth.token) && request.auth.token.email is string && request.auth.token.email in data.memberEmails)
+      );
+    }
+
     // --- Validation Blueprints ---
     function isValidEntity(data) {
       return data.keys().hasAll([
@@ -326,7 +334,7 @@ service cloud.firestore {
 
     match /entities/{entityId} {
       allow get: if isValidId(entityId) && (isAdmin() || isWorkspaceMember(existing()));
-      allow list: if isBootstrappedAdmin() || isWorkspaceMember(existing());
+      allow list: if isBootstrappedAdmin() || isListMember(existing());
       allow create: if isSignedIn()
         && isValidId(entityId)
         && isValidEntity(incoming())
@@ -351,7 +359,7 @@ service cloud.firestore {
 
     match /leads/{leadId} {
       allow get: if isValidId(leadId) && (isAdmin() || isOwner(existing().assignedToUid) || isWorkspaceMember(existing()));
-      allow list: if isBootstrappedAdmin() || isWorkspaceMember(existing()) || (isSignedIn() && existing().assignedToUid == request.auth.uid);
+      allow list: if isBootstrappedAdmin() || isListMember(existing()) || (isSignedIn() && existing().assignedToUid == request.auth.uid);
       allow create: if isSignedIn()
         && isValidId(leadId)
         && isValidLead(incoming())
@@ -387,7 +395,7 @@ service cloud.firestore {
 
     match /documents/{docId} {
       allow get: if isValidId(docId) && (isAdmin() || isWorkspaceMember(existing()));
-      allow list: if isBootstrappedAdmin() || isWorkspaceMember(existing());
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || request.auth.uid in existing().memberUids));
       allow create: if isSignedIn()
         && isValidId(docId)
         && isValidDocument(incoming())
@@ -415,7 +423,7 @@ service cloud.firestore {
 
     match /automations/{ruleId} {
       allow get: if isValidId(ruleId) && (isAdmin() || isWorkspaceMember(existing()));
-      allow list: if isBootstrappedAdmin() || isWorkspaceMember(existing());
+      allow list: if isBootstrappedAdmin() || isListMember(existing());
       allow create: if isSignedIn()
         && isValidId(ruleId)
         && isValidAutomation(incoming())
@@ -441,7 +449,7 @@ service cloud.firestore {
 
     match /followups/{followupId} {
       allow get: if isValidId(followupId) && (isAdmin() || isWorkspaceMember(existing()) || isOwner(existing().assignedToUid));
-      allow list: if isBootstrappedAdmin() || isWorkspaceMember(existing()) || (isSignedIn() && existing().assignedToUid == request.auth.uid);
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || existing().assignedToUid == request.auth.uid || request.auth.uid in existing().memberUids));
       allow create: if isSignedIn()
         && isValidId(followupId)
         && isValidFollowUp(incoming())
@@ -473,7 +481,7 @@ service cloud.firestore {
 
     match /integrations/{integrationId} {
       allow get: if isValidId(integrationId) && (isAdmin() || isWorkspaceMember(existing()));
-      allow list: if isBootstrappedAdmin() || isWorkspaceMember(existing());
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || request.auth.uid in existing().memberUids));
       allow create: if isSignedIn()
         && isValidId(integrationId)
         && isValidIntegration(incoming())
@@ -498,7 +506,7 @@ service cloud.firestore {
 
     match /team_directory/{memberId} {
       allow get: if isValidId(memberId) && (isAdmin() || isWorkspaceMember(existing()));
-      allow list: if isBootstrappedAdmin() || isWorkspaceMember(existing());
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || request.auth.uid in existing().memberUids));
       allow create: if isSignedIn()
         && isValidId(memberId)
         && isValidTeamMember(incoming())
@@ -547,8 +555,8 @@ service cloud.firestore {
       allow list: if isBootstrappedAdmin()
         || (isSignedIn() && (
           existing().ownerId == request.auth.uid
-          || (existing().keys().hasAny(['adminUids']) && existing().adminUids is list && request.auth.uid in existing().adminUids)
-          || (('email' in request.auth.token) && request.auth.token.email is string && (existing().email == request.auth.token.email || existing().email == request.auth.token.email.lower()))
+          || request.auth.uid in existing().adminUids
+          || (('email' in request.auth.token) && request.auth.token.email is string && existing().email == request.auth.token.email)
         ));
       allow create: if isSignedIn()
         && isValidId(grantId)
