@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp, X } from 'lucide-react';
-import { doc, getDocFromServer, serverTimestamp, setDoc } from 'firebase/firestore';
+import { deleteDoc, doc, getDocFromServer, serverTimestamp, setDoc } from 'firebase/firestore';
 import { runMatchingAutomations } from '../lib/automationEngine';
 import { auth, db } from '../lib/firebase';
 import { logLeadActivity } from '../lib/leadActivity';
@@ -581,7 +581,72 @@ export const CreateLeadModal: React.FC<CreateLeadModalProps> = ({
         const tokenEmail = tokenRes?.claims?.email;
         const localFailures = diagnoseLeadRuleFailures(newLeadRecord, leadId, auth.currentUser?.uid);
 
-        diagDetail = ` | EntityDoc=${String(entExists)} | AdminDoc=${String(adminExists)} | Verified=${String(emailVerified)} | TokenEmail=${String(tokenEmail || 'none')} | UserRole=${userRole} | RuleDiag=${
+        let splitDiag = '';
+        if (currentUid) {
+          const optEntries = Object.entries(newLeadRecord).filter(
+            ([k]) =>
+              ![
+                'id',
+                'entityId',
+                'entityName',
+                'companyName',
+                'contactName',
+                'email',
+                'phone',
+                'stage',
+                'dealValueAed',
+                'jurisdiction',
+                'serviceType',
+                'sourceChannel',
+                'assignedToUid',
+                'assignedToName',
+                'department',
+                'priority',
+                'memberUids',
+                'memberEmails',
+                'ownerId',
+              ].includes(k)
+          );
+          const baseOnly: Record<string, unknown> = {
+            entityId: newLeadRecord.entityId,
+            entityName: newLeadRecord.entityName,
+            companyName: newLeadRecord.companyName,
+            contactName: newLeadRecord.contactName,
+            email: newLeadRecord.email,
+            phone: newLeadRecord.phone,
+            stage: newLeadRecord.stage,
+            dealValueAed: newLeadRecord.dealValueAed,
+            jurisdiction: newLeadRecord.jurisdiction,
+            serviceType: newLeadRecord.serviceType,
+            sourceChannel: newLeadRecord.sourceChannel,
+            assignedToUid: newLeadRecord.assignedToUid,
+            assignedToName: newLeadRecord.assignedToName,
+            department: newLeadRecord.department,
+            priority: newLeadRecord.priority,
+            memberUids: newLeadRecord.memberUids,
+            memberEmails: newLeadRecord.memberEmails,
+            ownerId: currentUid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          const testPrefix = async (count: number, label: string) => {
+            const pId = `probe_${label}_${Date.now()}`;
+            const subset = Object.fromEntries(optEntries.slice(0, count));
+            try {
+              await setDoc(doc(db, 'leads', pId), { ...baseOnly, ...subset, id: pId });
+              await deleteDoc(doc(db, 'leads', pId)).catch(() => {});
+              return `${label}(+${count}):OK`;
+            } catch (e) {
+              return `${label}(+${count}):${(e as { code?: string })?.code || 'err'}`;
+            }
+          };
+          const r0 = await testPrefix(0, 'B');
+          const rHalf = await testPrefix(Math.ceil(optEntries.length / 2), 'H');
+          const rFull = await testPrefix(optEntries.length, 'F');
+          splitDiag = ` | Keys=${Object.keys(newLeadRecord).length + 2} | Split=${r0},${rHalf},${rFull}`;
+        }
+
+        diagDetail = ` | EntityDoc=${String(entExists)} | AdminDoc=${String(adminExists)} | Verified=${String(emailVerified)} | TokenEmail=${String(tokenEmail || 'none')} | UserRole=${userRole}${splitDiag} | RuleDiag=${
           localFailures.length
             ? localFailures.join(',')
             : `ok(stage=${newLeadRecord.stage},svc=${newLeadRecord.serviceRequired},uid=${newLeadRecord.assignedToUid})`
