@@ -260,7 +260,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
             </h2>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Rules execute automatically when new Organic / Google Ads leads arrive or when deals move across your 6 Pipedrive stages.
+            Rules execute automatically when new Organic / Google Ads leads arrive or when deals move across your 8 pipeline stages.
           </p>
         </div>
 

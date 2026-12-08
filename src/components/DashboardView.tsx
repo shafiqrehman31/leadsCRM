@@ -75,7 +75,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const entLeads = leads.filter((l) => l.entityId === ent.id);
       const googleAdsCount = entLeads.filter((l) => classifyLeadSource(l.sourceChannel) === 'google_ads').length;
       const organicCount = entLeads.filter((l) => classifyLeadSource(l.sourceChannel) === 'organic').length;
-      const callbackCount = entLeads.filter((l) => normalizeLeadStage(l.stage) === 'call_back').length;
+      const callbackCount = entLeads.filter((l) => normalizeLeadStage(l.stage) === 'follow_up').length;
       const closedList = entLeads.filter((l) => normalizeLeadStage(l.stage) === 'lead_closed');
       const lostCount = entLeads.filter((l) => normalizeLeadStage(l.stage) === 'lead_lost').length;
       const closedAed = closedList.reduce((sum, l) => sum + (l.dealValueAed || 0), 0);
@@ -303,8 +303,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <th className="py-3 px-5 font-medium">Website</th>
                   <th className="py-3 px-3 font-medium text-right">Google Ads</th>
                   <th className="py-3 px-3 font-medium text-right">Organic</th>
-                  <th className="py-3 px-3 font-medium text-right">Call back</th>
-                  <th className="py-3 px-3 font-medium text-right">Closed</th>
+                  <th className="py-3 px-3 font-medium text-right">Follow-up</th>
+                  <th className="py-3 px-3 font-medium text-right">Won / Closed</th>
                   <th className="py-3 px-5 font-medium text-right">Closed AED</th>
                 </tr>
               </thead>
@@ -353,7 +353,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Deals by Stage
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Current count and AED value across all 6 pipeline stages
+              Current count and AED value across all 8 pipeline stages
             </p>
           </div>
 

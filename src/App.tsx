@@ -40,14 +40,24 @@ import {
   AccessGrant,
   AutomationRule,
   BusinessEntity,
+  BusinessActivityOption,
+  ComplianceDocument,
+  FollowUpTask,
   Lead,
+  LeadActivity,
+  PreferredFreeZoneOption,
   PushNotificationItem,
   ROLE_LABELS,
   ROLE_PERMISSIONS,
+  ServiceRequiredOption,
   TeamDirectoryMember,
   UserPrivateProfile,
   UserRole,
+  VisasRequiredOption,
+  generateLeadCode,
+  normalizeJurisdictionForForm,
 } from './types/crm';
+import { logLeadActivity } from './lib/leadActivity';
 
 function WorkspaceApp() {
   const [user, setUser] = useState<User | null>(null);
@@ -68,6 +78,9 @@ function WorkspaceApp() {
   const [entities, setEntities] = useState<BusinessEntity[]>([]);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [automations, setAutomations] = useState<AutomationRule[]>([]);
+  const [followups, setFollowups] = useState<FollowUpTask[]>([]);
+  const [documents, setDocuments] = useState<ComplianceDocument[]>([]);
+  const [leadActivities, setLeadActivities] = useState<LeadActivity[]>([]);
   const [teamMembers, setTeamMembers] = useState<TeamDirectoryMember[]>([]);
   const [notifications, setNotifications] = useState<PushNotificationItem[]>([]);
   const [usersList, setUsersList] = useState<UserPrivateProfile[]>([]);
@@ -175,7 +188,7 @@ function WorkspaceApp() {
       unsubs.push(
         onSnapshot(
           collection(db, 'entities'),
-          (snap) => setEntities(snap.docs.map((d) => d.data() as BusinessEntity)),
+          (snap) => setEntities(snap.docs.map((d) => ({ ...(d.data() as BusinessEntity), id: d.id }))),
           (err) => handleFirestoreError(err, OperationType.LIST, 'entities')
         ),
         onSnapshot(
@@ -190,6 +203,21 @@ function WorkspaceApp() {
           collection(db, 'automations'),
           (snap) => setAutomations(snap.docs.map((d) => d.data() as AutomationRule)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'automations')
+        ),
+        onSnapshot(
+          collection(db, 'followups'),
+          (snap) => setFollowups(snap.docs.map((d) => d.data() as FollowUpTask)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'followups')
+        ),
+        onSnapshot(
+          collection(db, 'documents'),
+          (snap) => setDocuments(snap.docs.map((d) => d.data() as ComplianceDocument)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'documents')
+        ),
+        onSnapshot(
+          collection(db, 'lead_activities'),
+          (snap) => setLeadActivities(snap.docs.map((d) => d.data() as LeadActivity)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'lead_activities')
         ),
         onSnapshot(
           collection(db, 'team_directory'),
@@ -227,6 +255,12 @@ function WorkspaceApp() {
       const leadOwnerMap = new Map<string, Lead>();
       const autoUidMap = new Map<string, AutomationRule>();
       const autoEmailMap = new Map<string, AutomationRule>();
+      const fuUidMap = new Map<string, FollowUpTask>();
+      const fuAssignedMap = new Map<string, FollowUpTask>();
+      const docUidMap = new Map<string, ComplianceDocument>();
+      const docOwnerMap = new Map<string, ComplianceDocument>();
+      const actUidMap = new Map<string, LeadActivity>();
+      const actEmailMap = new Map<string, LeadActivity>();
 
       const syncLeadsMerged = () => {
         mergeMaps(setLeads, leadUidMap, leadEmailMap, leadAssignedMap, leadOwnerMap);
@@ -247,7 +281,7 @@ function WorkspaceApp() {
           query(collection(db, 'entities'), where('memberUids', 'array-contains', uid)),
           (snap) => {
             entUidMap.clear();
-            snap.docs.forEach((d) => entUidMap.set(d.id, d.data() as BusinessEntity));
+            snap.docs.forEach((d) => entUidMap.set(d.id, { ...(d.data() as BusinessEntity), id: d.id }));
             mergeMaps(setEntities, entUidMap, entEmailMap, entOwnerMap);
           },
           onListenerError('entities (memberUids)')
@@ -256,7 +290,7 @@ function WorkspaceApp() {
           query(collection(db, 'entities'), where('ownerId', '==', uid)),
           (snap) => {
             entOwnerMap.clear();
-            snap.docs.forEach((d) => entOwnerMap.set(d.id, d.data() as BusinessEntity));
+            snap.docs.forEach((d) => entOwnerMap.set(d.id, { ...(d.data() as BusinessEntity), id: d.id }));
             mergeMaps(setEntities, entUidMap, entEmailMap, entOwnerMap);
           },
           onListenerError('entities (ownerId)')
@@ -303,6 +337,51 @@ function WorkspaceApp() {
           onListenerError('team_directory (memberUids)')
         ),
         onSnapshot(
+          query(collection(db, 'followups'), where('memberUids', 'array-contains', uid)),
+          (snap) => {
+            fuUidMap.clear();
+            snap.docs.forEach((d) => fuUidMap.set(d.id, d.data() as FollowUpTask));
+            mergeMaps(setFollowups, fuUidMap, fuAssignedMap);
+          },
+          onListenerError('followups (memberUids)')
+        ),
+        onSnapshot(
+          query(collection(db, 'followups'), where('assignedToUid', '==', uid)),
+          (snap) => {
+            fuAssignedMap.clear();
+            snap.docs.forEach((d) => fuAssignedMap.set(d.id, d.data() as FollowUpTask));
+            mergeMaps(setFollowups, fuUidMap, fuAssignedMap);
+          },
+          onListenerError('followups (assignedToUid)')
+        ),
+        onSnapshot(
+          query(collection(db, 'documents'), where('memberUids', 'array-contains', uid)),
+          (snap) => {
+            docUidMap.clear();
+            snap.docs.forEach((d) => docUidMap.set(d.id, d.data() as ComplianceDocument));
+            mergeMaps(setDocuments, docUidMap, docOwnerMap);
+          },
+          onListenerError('documents (memberUids)')
+        ),
+        onSnapshot(
+          query(collection(db, 'documents'), where('ownerId', '==', uid)),
+          (snap) => {
+            docOwnerMap.clear();
+            snap.docs.forEach((d) => docOwnerMap.set(d.id, d.data() as ComplianceDocument));
+            mergeMaps(setDocuments, docUidMap, docOwnerMap);
+          },
+          onListenerError('documents (ownerId)')
+        ),
+        onSnapshot(
+          query(collection(db, 'lead_activities'), where('memberUids', 'array-contains', uid)),
+          (snap) => {
+            actUidMap.clear();
+            snap.docs.forEach((d) => actUidMap.set(d.id, d.data() as LeadActivity));
+            mergeMaps(setLeadActivities, actUidMap, actEmailMap);
+          },
+          onListenerError('lead_activities (memberUids)')
+        ),
+        onSnapshot(
           query(collection(db, 'notifications'), where('recipientUid', '==', uid)),
           (snap) => {
             const items = snap.docs.map((d) => d.data() as PushNotificationItem);
@@ -328,7 +407,7 @@ function WorkspaceApp() {
             query(collection(db, 'entities'), where('memberEmails', 'array-contains', userEmail)),
             (snap) => {
               entEmailMap.clear();
-              snap.docs.forEach((d) => entEmailMap.set(d.id, d.data() as BusinessEntity));
+              snap.docs.forEach((d) => entEmailMap.set(d.id, { ...(d.data() as BusinessEntity), id: d.id }));
               mergeMaps(setEntities, entUidMap, entEmailMap, entOwnerMap);
             },
             onListenerError('entities (memberEmails)')
@@ -350,6 +429,15 @@ function WorkspaceApp() {
               mergeMaps(setAutomations, autoUidMap, autoEmailMap);
             },
             onListenerError('automations (memberEmails)')
+          ),
+          onSnapshot(
+            query(collection(db, 'lead_activities'), where('memberEmails', 'array-contains', userEmail)),
+            (snap) => {
+              actEmailMap.clear();
+              snap.docs.forEach((d) => actEmailMap.set(d.id, d.data() as LeadActivity));
+              mergeMaps(setLeadActivities, actUidMap, actEmailMap);
+            },
+            onListenerError('lead_activities (memberEmails)')
           )
         );
       }
@@ -374,7 +462,7 @@ function WorkspaceApp() {
         doc(db, 'entities', entId),
         (snap) => {
           if (snap.exists()) {
-            fallbackMap.set(snap.id, snap.data() as BusinessEntity);
+            fallbackMap.set(snap.id, { ...(snap.data() as BusinessEntity), id: snap.id });
             setEntities((prev) => {
               const merged = new Map<string, BusinessEntity>();
               prev.forEach((e) => merged.set(e.id, e));
@@ -484,6 +572,7 @@ function WorkspaceApp() {
             receiptId: string;
             entitySlug: string;
             normalizedLead: {
+              leadCode?: string;
               companyName: string;
               contactName: string;
               email: string;
@@ -493,6 +582,10 @@ function WorkspaceApp() {
               dealValueAed: number;
               sourceChannel: string;
               notes: string;
+              visasRequired?: string;
+              preferredFreeZone?: string;
+              businessActivity?: string;
+              serviceRequired?: string;
             };
           }>;
         };
@@ -530,9 +623,13 @@ function WorkspaceApp() {
 
             const assigneeName = safeStr(user.displayName || user.email, 'Advisor', 2, 120);
             const dealNum = Number(item.normalizedLead.dealValueAed);
+            const leadCode =
+              item.normalizedLead.leadCode?.slice(0, 40) ||
+              generateLeadCode(entityObj.id, item.receiptId);
 
             const newLead: Lead = {
               id: leadId,
+              leadCode,
               entityId: entityObj.id,
               entityName: safeStr(entityObj.name, 'VentureZone UAE', 2, 100),
               companyName: safeStr(item.normalizedLead.companyName, 'Website Inquiry', 1, 140),
@@ -541,15 +638,28 @@ function WorkspaceApp() {
               phone: safeStr(item.normalizedLead.phone, 'Not provided', 3, 40),
               stage: 'new_lead',
               dealValueAed: Number.isFinite(dealNum) && dealNum >= 0 && dealNum <= 100000000 ? dealNum : 28500,
-              jurisdiction: safeStr(item.normalizedLead.jurisdiction, 'Dubai Mainland', 2, 80),
+              jurisdiction: normalizeJurisdictionForForm(item.normalizedLead.jurisdiction),
               serviceType: safeStr(item.normalizedLead.serviceType, 'Company Formation', 2, 120),
               sourceChannel: safeStr(item.normalizedLead.sourceChannel, 'Organic · Website', 2, 80),
               assignedToUid: user.uid,
               assignedToName: assigneeName,
               department: 'Sales & Advisory',
               priority: 'high',
+              leadTemperature: 'Warm',
               nextFollowUpAt: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
               notes: (item.normalizedLead.notes || '').slice(0, 2000),
+              ...(item.normalizedLead.visasRequired
+                ? { visasRequired: item.normalizedLead.visasRequired as VisasRequiredOption }
+                : {}),
+              ...(item.normalizedLead.preferredFreeZone
+                ? { preferredFreeZone: item.normalizedLead.preferredFreeZone as PreferredFreeZoneOption }
+                : {}),
+              ...(item.normalizedLead.businessActivity
+                ? { businessActivity: item.normalizedLead.businessActivity as BusinessActivityOption }
+                : {}),
+              ...(item.normalizedLead.serviceRequired
+                ? { serviceRequired: item.normalizedLead.serviceRequired as ServiceRequiredOption }
+                : {}),
               memberUids,
               memberEmails,
               ownerId: user.uid,
@@ -560,9 +670,18 @@ function WorkspaceApp() {
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
+            await logLeadActivity({
+              lead: newLead,
+              actorUid: user.uid,
+              actorName: assigneeName,
+              actorEmail: user.email || 'crm@simply-biz.com',
+              actionType: 'lead_created',
+              summary: `Captured web lead ${leadCode} from ${entityObj.name}`,
+              details: `Source: ${newLead.sourceChannel}`,
+            });
             ackIds.push(item.receiptId);
             dispatchNotification({
-              title: `New Website Lead: ${newLead.companyName}`,
+              title: `New Website Lead (${leadCode}): ${newLead.companyName}`,
               message: `${newLead.sourceChannel} -> ${entityObj.name}`,
               type: 'lead',
               entityId: entityObj.id,
@@ -736,6 +855,9 @@ function WorkspaceApp() {
                   leads={scopedLeads}
                   automations={automations}
                   teamMembers={teamMembers}
+                  followups={followups}
+                  documents={documents}
+                  leadActivities={leadActivities}
                   selectedEntityId={selectedEntityId}
                   onSelectEntity={setSelectedEntityId}
                   userUid={user.uid}

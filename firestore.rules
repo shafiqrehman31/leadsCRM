@@ -24,7 +24,29 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isSignedIn() && request.auth.token.email == 'shafiq.rehman31@gmail.com';
+      return isSignedIn()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'shafiq.rehman31@gmail.com';
+    }
+
+    function authGrantId() {
+      return 'grant_' + request.auth.token.email.lower().replace('[^a-z0-9_\\-]+', '-').replace('^-+|-+$', '');
+    }
+
+    function hasTrustedGrant() {
+      return isSignedIn()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.size() <= 64
+        && exists(/databases/$(database)/documents/access_grants/$(authGrantId()))
+        && get(/databases/$(database)/documents/access_grants/$(authGrantId())).data.status != 'suspended';
+    }
+
+    function getTrustedGrantRole() {
+      return hasTrustedGrant()
+        ? get(/databases/$(database)/documents/access_grants/$(authGrantId())).data.role
+        : 'viewer';
     }
 
     function getUserRole() {
@@ -36,15 +58,20 @@ service cloud.firestore {
     function isAdmin() {
       return isBootstrappedAdmin()
         || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
-        || (isSignedIn() && getUserRole() == 'super_admin');
+        || (isSignedIn() && getUserRole() == 'super_admin')
+        || (isSignedIn() && getTrustedGrantRole() == 'super_admin');
     }
 
     function isManagerOrAdmin() {
-      return isAdmin() || (isSignedIn() && getUserRole() == 'entity_manager');
+      return isAdmin()
+        || (isSignedIn() && getUserRole() == 'entity_manager')
+        || (isSignedIn() && getTrustedGrantRole() == 'entity_manager');
     }
 
     function canWriteLeadRole() {
-      return isAdmin() || (isSignedIn() && getUserRole() in ['entity_manager', 'sales_advisor', 'pro_officer']);
+      return isAdmin()
+        || (isSignedIn() && getUserRole() in ['entity_manager', 'sales_advisor', 'pro_officer'])
+        || (isSignedIn() && getTrustedGrantRole() in ['entity_manager', 'sales_advisor', 'pro_officer']);
     }
 
     function isOwner(userId) {
@@ -105,19 +132,29 @@ service cloud.firestore {
           'assignedToUid', 'assignedToName', 'department', 'priority', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'entityId', 'entityName', 'companyName', 'contactName', 'email', 'phone',
+          'id', 'leadCode', 'entityId', 'entityName', 'companyName', 'contactName', 'email', 'phone',
           'stage', 'dealValueAed', 'jurisdiction', 'serviceType', 'sourceChannel',
           'assignedToUid', 'assignedToName', 'department', 'priority', 'nextFollowUpAt', 'notes',
+          'customerType', 'countryOfResidence', 'nationality', 'preferredContactMethod', 'preferredContactTime',
+          'shareholdersCount', 'visasRequired', 'serviceRequired', 'preferredFreeZone', 'businessActivity',
+          'licenceType', 'officeRequirement', 'bankAccountRequired', 'taxRegistrationRequired', 'urgency',
+          'leadTemperature', 'lastContactDate', 'nextFollowUpAction', 'quotationSent', 'quotationAmountAed',
+          'expectedClosingDate', 'lostReason',
+          'proposedName1', 'proposedName2', 'proposedName3', 'shareCapitalAed', 'formationStatus', 'formationNotes',
           'memberUids', 'memberEmails', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
+        && (!data.keys().hasAny(['leadCode']) || (data.leadCode is string && data.leadCode.size() <= 40))
         && isValidId(data.entityId)
         && data.entityName is string && data.entityName.size() >= 2 && data.entityName.size() <= 100
         && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 140
         && data.contactName is string && data.contactName.size() >= 1 && data.contactName.size() <= 120
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && data.phone is string && data.phone.size() >= 3 && data.phone.size() <= 40
-        && data.stage in ['new_lead', 'contacted', 'not_answered', 'call_back', 'lead_closed', 'lead_lost', 'new_inquiry', 'discovery_kyc', 'proposal_sent', 'license_processing', 'closed_won', 'closed_lost']
+        && data.stage in [
+          'new_lead', 'contacted', 'qualified', 'quotation_sent', 'negotiation', 'follow_up', 'lead_closed', 'lead_lost',
+          'not_answered', 'call_back', 'new_inquiry', 'discovery_kyc', 'proposal_sent', 'license_processing', 'closed_won', 'closed_lost'
+        ]
         && data.dealValueAed is number && data.dealValueAed >= 0 && data.dealValueAed <= 100000000
         && data.jurisdiction is string && data.jurisdiction.size() >= 2 && data.jurisdiction.size() <= 80
         && data.serviceType is string && data.serviceType.size() >= 2 && data.serviceType.size() <= 120
@@ -128,6 +165,34 @@ service cloud.firestore {
         && data.priority in ['high', 'medium', 'low']
         && (!data.keys().hasAny(['nextFollowUpAt']) || (data.nextFollowUpAt is string && data.nextFollowUpAt.size() <= 40))
         && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 2000))
+        && (!data.keys().hasAny(['customerType']) || data.customerType in ['Individual', 'Existing Company', 'New Business'])
+        && (!data.keys().hasAny(['countryOfResidence']) || (data.countryOfResidence is string && data.countryOfResidence.size() <= 100))
+        && (!data.keys().hasAny(['nationality']) || (data.nationality is string && data.nationality.size() <= 100))
+        && (!data.keys().hasAny(['preferredContactMethod']) || data.preferredContactMethod in ['WhatsApp', 'Phone', 'Email'])
+        && (!data.keys().hasAny(['preferredContactTime']) || data.preferredContactTime in ['Morning', 'Afternoon', 'Evening'])
+        && (!data.keys().hasAny(['shareholdersCount']) || data.shareholdersCount in ['1', '2', '3', '4+'])
+        && (!data.keys().hasAny(['visasRequired']) || data.visasRequired in ['0', '1', '2', '3', '4+'])
+        && (!data.keys().hasAny(['serviceRequired']) || data.serviceRequired in ['Company Formation', 'Visa', 'Bank Account Assistance', 'Licence Renewal', 'Amendments', 'PRO Services', 'Accounting', 'Tax'])
+        && (!data.keys().hasAny(['preferredFreeZone']) || data.preferredFreeZone in ['IFZA', 'Meydan', 'SPC', 'SHAMS', 'RAKEZ', 'Other'])
+        && (!data.keys().hasAny(['businessActivity']) || data.businessActivity in ['Consultancy', 'Trading', 'E-commerce', 'General Trading', 'IT', 'Other'])
+        && (!data.keys().hasAny(['licenceType']) || data.licenceType in ['Commercial', 'Professional', 'Industrial'])
+        && (!data.keys().hasAny(['officeRequirement']) || data.officeRequirement in ['Flexi Desk', 'Shared Office', 'Private Office', 'Not Sure'])
+        && (!data.keys().hasAny(['bankAccountRequired']) || data.bankAccountRequired in ['Yes', 'No', 'Already Have'])
+        && (!data.keys().hasAny(['taxRegistrationRequired']) || data.taxRegistrationRequired in ['VAT', 'Corporate Tax', 'Both', 'Not Sure'])
+        && (!data.keys().hasAny(['urgency']) || data.urgency in ['Immediate', 'Within 7 Days', 'Within 30 Days', 'Researching'])
+        && (!data.keys().hasAny(['leadTemperature']) || data.leadTemperature in ['Hot', 'Warm', 'Cold'])
+        && (!data.keys().hasAny(['lastContactDate']) || (data.lastContactDate is string && data.lastContactDate.size() <= 40))
+        && (!data.keys().hasAny(['nextFollowUpAction']) || data.nextFollowUpAction in ['Call', 'WhatsApp', 'Email', 'Meeting'])
+        && (!data.keys().hasAny(['quotationSent']) || data.quotationSent in ['Yes', 'No'])
+        && (!data.keys().hasAny(['quotationAmountAed']) || (data.quotationAmountAed is number && data.quotationAmountAed >= 0 && data.quotationAmountAed <= 100000000))
+        && (!data.keys().hasAny(['expectedClosingDate']) || (data.expectedClosingDate is string && data.expectedClosingDate.size() <= 40))
+        && (!data.keys().hasAny(['lostReason']) || data.lostReason in ['Price', 'Competitor', 'No Response', 'Changed Plans', 'Other'])
+        && (!data.keys().hasAny(['proposedName1']) || (data.proposedName1 is string && data.proposedName1.size() <= 140))
+        && (!data.keys().hasAny(['proposedName2']) || (data.proposedName2 is string && data.proposedName2.size() <= 140))
+        && (!data.keys().hasAny(['proposedName3']) || (data.proposedName3 is string && data.proposedName3.size() <= 140))
+        && (!data.keys().hasAny(['shareCapitalAed']) || (data.shareCapitalAed is string && data.shareCapitalAed.size() <= 60))
+        && (!data.keys().hasAny(['formationStatus']) || (data.formationStatus is string && data.formationStatus.size() <= 80))
+        && (!data.keys().hasAny(['formationNotes']) || (data.formationNotes is string && data.formationNotes.size() <= 1500))
         && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
         && (!data.keys().hasAny(['memberEmails']) || isBoundedStringList(data.memberEmails, 30, 160))
         && isValidId(data.ownerId)
@@ -142,7 +207,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'leadId', 'companyName', 'entityId', 'title', 'category', 'status',
-          'storageProvider', 'storageUrl', 'expiryDate', 'verifiedByUid', 'notes',
+          'storageProvider', 'storageUrl', 'fileName', 'mimeType', 'fileSizeBytes',
+          'uploadedByUid', 'uploadedByName', 'expiryDate', 'verifiedByUid', 'notes',
           'memberUids', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -154,6 +220,11 @@ service cloud.firestore {
         && data.status in ['missing', 'pending_review', 'verified', 'expiring_soon', 'rejected']
         && data.storageProvider in ['google_drive', 'onedrive', 'dropbox', 'internal']
         && (!data.keys().hasAny(['storageUrl']) || (data.storageUrl is string && data.storageUrl.size() <= 500))
+        && (!data.keys().hasAny(['fileName']) || (data.fileName is string && data.fileName.size() <= 200))
+        && (!data.keys().hasAny(['mimeType']) || (data.mimeType is string && data.mimeType.size() <= 120))
+        && (!data.keys().hasAny(['fileSizeBytes']) || (data.fileSizeBytes is number && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 25000000))
+        && (!data.keys().hasAny(['uploadedByUid']) || (data.uploadedByUid is string && data.uploadedByUid.size() <= 128))
+        && (!data.keys().hasAny(['uploadedByName']) || (data.uploadedByName is string && data.uploadedByName.size() <= 120))
         && (!data.keys().hasAny(['expiryDate']) || (data.expiryDate is string && data.expiryDate.size() <= 40))
         && (!data.keys().hasAny(['verifiedByUid']) || (data.verifiedByUid is string && data.verifiedByUid.size() <= 128))
         && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 1000))
@@ -161,6 +232,34 @@ service cloud.firestore {
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidLeadActivity(data) {
+      return data.keys().hasAll([
+          'id', 'leadId', 'entityId', 'actorUid', 'actorName', 'actorEmail',
+          'actionType', 'summary', 'ownerId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'leadId', 'entityId', 'actorUid', 'actorName', 'actorEmail',
+          'actionType', 'summary', 'details', 'memberUids', 'memberEmails', 'ownerId', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.leadId)
+        && isValidId(data.entityId)
+        && isValidId(data.actorUid)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
+        && data.actionType in [
+          'lead_created', 'stage_changed', 'field_updated', 'assignee_changed',
+          'task_added', 'task_completed', 'document_uploaded', 'document_updated',
+          'email_sent', 'call_logged', 'formation_updated', 'automation_run'
+        ]
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 240
+        && (!data.keys().hasAny(['details']) || (data.details is string && data.details.size() <= 1000))
+        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
+        && (!data.keys().hasAny(['memberEmails']) || isBoundedStringList(data.memberEmails, 30, 160))
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp;
     }
 
     function isValidAutomation(data) {
@@ -203,18 +302,20 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'leadId', 'companyName', 'entityId', 'channel', 'subject',
-          'dueAt', 'status', 'automated', 'assignedToUid', 'memberUids', 'ownerId', 'createdAt', 'updatedAt'
+          'dueAt', 'status', 'automated', 'assignedToUid', 'assignedToName', 'notes', 'memberUids', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.leadId)
         && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 140
         && isValidId(data.entityId)
-        && data.channel in ['email', 'whatsapp', 'call', 'meeting']
+        && data.channel in ['email', 'whatsapp', 'call', 'meeting', 'document_collection']
         && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 200
         && data.dueAt is string && data.dueAt.size() >= 4 && data.dueAt.size() <= 40
         && data.status in ['scheduled', 'sent', 'completed', 'overdue']
         && data.automated is bool
         && isValidId(data.assignedToUid)
+        && (!data.keys().hasAny(['assignedToName']) || (data.assignedToName is string && data.assignedToName.size() <= 120))
+        && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 1000))
         && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
@@ -381,13 +482,33 @@ service cloud.firestore {
           isAdmin() ||
           (
             isManagerOrAdmin() && isWorkspaceMember(existing()) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'contactName', 'email', 'phone', 'stage', 'dealValueAed', 'jurisdiction', 'serviceType', 'assignedToUid', 'assignedToName', 'department', 'priority', 'nextFollowUpAt', 'notes', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'leadCode', 'companyName', 'contactName', 'email', 'phone', 'stage', 'dealValueAed', 'jurisdiction', 'serviceType',
+              'assignedToUid', 'assignedToName', 'department', 'priority', 'nextFollowUpAt', 'notes',
+              'customerType', 'countryOfResidence', 'nationality', 'preferredContactMethod', 'preferredContactTime',
+              'shareholdersCount', 'visasRequired', 'serviceRequired', 'preferredFreeZone', 'businessActivity',
+              'licenceType', 'officeRequirement', 'bankAccountRequired', 'taxRegistrationRequired', 'urgency',
+              'leadTemperature', 'lastContactDate', 'nextFollowUpAction', 'quotationSent', 'quotationAmountAed',
+              'expectedClosingDate', 'lostReason',
+              'proposedName1', 'proposedName2', 'proposedName3', 'shareCapitalAed', 'formationStatus', 'formationNotes',
+              'updatedAt'
+            ])
           ) ||
           (
             (existing().stage != 'closed_won' && existing().stage != 'closed_lost' && existing().stage != 'lead_closed' && existing().stage != 'lead_lost') &&
             canWriteLeadRole() &&
             (isWorkspaceMember(existing()) || isOwner(existing().assignedToUid)) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'contactName', 'email', 'phone', 'stage', 'dealValueAed', 'jurisdiction', 'serviceType', 'assignedToUid', 'assignedToName', 'department', 'priority', 'nextFollowUpAt', 'notes', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'leadCode', 'companyName', 'contactName', 'email', 'phone', 'stage', 'dealValueAed', 'jurisdiction', 'serviceType',
+              'assignedToUid', 'assignedToName', 'department', 'priority', 'nextFollowUpAt', 'notes',
+              'customerType', 'countryOfResidence', 'nationality', 'preferredContactMethod', 'preferredContactTime',
+              'shareholdersCount', 'visasRequired', 'serviceRequired', 'preferredFreeZone', 'businessActivity',
+              'licenceType', 'officeRequirement', 'bankAccountRequired', 'taxRegistrationRequired', 'urgency',
+              'leadTemperature', 'lastContactDate', 'nextFollowUpAction', 'quotationSent', 'quotationAmountAed',
+              'expectedClosingDate', 'lostReason',
+              'proposedName1', 'proposedName2', 'proposedName3', 'shareCapitalAed', 'formationStatus', 'formationNotes',
+              'updatedAt'
+            ])
           )
         );
       allow delete: if isValidId(leadId) && (isAdmin() || isOwner(existing().ownerId));
@@ -416,9 +537,39 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (isWorkspaceMember(existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'status', 'storageProvider', 'storageUrl', 'expiryDate', 'verifiedByUid', 'notes', 'updatedAt']))
+          (isWorkspaceMember(existing()) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'status', 'storageProvider', 'storageUrl',
+            'fileName', 'mimeType', 'fileSizeBytes', 'uploadedByUid', 'uploadedByName',
+            'expiryDate', 'verifiedByUid', 'notes', 'updatedAt'
+          ]))
         );
       allow delete: if isValidId(docId) && (isAdmin() || isOwner(existing().ownerId));
+    }
+
+    match /lead_activities/{activityId} {
+      allow get: if isValidId(activityId) && (isAdmin() || isWorkspaceMember(existing()));
+      allow list: if isBootstrappedAdmin() || isListMember(existing());
+      allow create: if isSignedIn()
+        && isValidId(activityId)
+        && isValidLeadActivity(incoming())
+        && incoming().id == activityId
+        && incoming().ownerId == request.auth.uid
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/leads/$(incoming().leadId))
+        && canWriteLeadRole();
+      allow update: if isSignedIn()
+        && isValidId(activityId)
+        && isValidLeadActivity(incoming())
+        && incoming().id == existing().id
+        && incoming().leadId == existing().leadId
+        && incoming().entityId == existing().entityId
+        && incoming().actorUid == existing().actorUid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberEmails']);
+      allow delete: if isValidId(activityId) && isAdmin();
     }
 
     match /automations/{ruleId} {
@@ -471,8 +622,8 @@ service cloud.firestore {
           isAdmin() ||
           (
             existing().status != 'completed' && canWriteLeadRole() && (
-              (isWorkspaceMember(existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['channel', 'subject', 'dueAt', 'status', 'automated', 'assignedToUid', 'updatedAt'])) ||
-              (isOwner(existing().assignedToUid) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dueAt', 'updatedAt']))
+              (isWorkspaceMember(existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['channel', 'subject', 'dueAt', 'status', 'automated', 'assignedToUid', 'assignedToName', 'notes', 'updatedAt'])) ||
+              (isOwner(existing().assignedToUid) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dueAt', 'notes', 'updatedAt']))
             )
           )
         );
@@ -534,7 +685,7 @@ service cloud.firestore {
         && isValidUserPrivate(incoming())
         && incoming().uid == userId
         && (isOwner(userId) || isAdmin())
-        && (incoming().role == 'viewer' || isAdmin())
+        && (incoming().role == 'viewer' || isAdmin() || (hasTrustedGrant() && incoming().role == getTrustedGrantRole()))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn()

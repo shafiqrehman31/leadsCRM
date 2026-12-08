@@ -4,6 +4,7 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import fs from 'fs';
 import { createRequire } from 'module';
+import nodemailer from 'nodemailer';
 import path from 'path';
 
 dotenv.config();
@@ -126,6 +127,7 @@ interface QueuedLeadItem {
   receivedAt: string;
   entitySlug: string;
   normalizedLead: {
+    leadCode?: string;
     companyName: string;
     contactName: string;
     email: string;
@@ -135,11 +137,17 @@ interface QueuedLeadItem {
     dealValueAed: number;
     sourceChannel: string;
     notes: string;
+    visasRequired?: string;
+    preferredFreeZone?: string;
+    businessActivity?: string;
+    serviceRequired?: string;
   };
 }
 
 const TMP_QUEUE_PATH = '/tmp/emirates_crm_pending_leads.json';
+const TMP_DOCS_DIR = '/tmp/emirates_crm_docs';
 const KV_HASH_KEY = 'emirates_crm:pending_leads';
+const KV_DOCS_HASH_KEY = 'emirates_crm:doc_files';
 const pendingWebhookLeads: QueuedLeadItem[] = [];
 const recentLeadFingerprints = new Map<string, number>();
 
@@ -254,6 +262,53 @@ async function ackPendingLeads(receiptIds: string[]): Promise<number> {
     return remainingKv.length;
   }
   return pendingWebhookLeads.length;
+}
+
+function mapVisasBucket(raw: string): string | undefined {
+  if (!raw) return undefined;
+  const num = parseInt(raw, 10);
+  if (Number.isNaN(num) || num < 0) return undefined;
+  if (num >= 4) return '4+';
+  return String(num);
+}
+
+function mapPreferredFreeZone(raw: string): string | undefined {
+  const lower = raw.toLowerCase();
+  if (!lower) return undefined;
+  if (lower.includes('ifza')) return 'IFZA';
+  if (lower.includes('meydan')) return 'Meydan';
+  if (lower.includes('spc')) return 'SPC';
+  if (lower.includes('shams')) return 'SHAMS';
+  if (lower.includes('rakez')) return 'RAKEZ';
+  if (lower.includes('free zone') || lower.includes('freezone')) return 'Other';
+  return undefined;
+}
+
+function mapBusinessActivity(raw: string): string | undefined {
+  const lower = raw.toLowerCase();
+  if (!lower) return undefined;
+  if (lower.includes('general trading')) return 'General Trading';
+  if (lower.includes('e-commerce') || lower.includes('ecommerce')) return 'E-commerce';
+  if (lower.includes('trading')) return 'Trading';
+  if (lower.includes('consult')) return 'Consultancy';
+  if (lower.includes('it') || lower.includes('software') || lower.includes('tech')) return 'IT';
+  return 'Other';
+}
+
+function mapServiceRequired(raw: string): string | undefined {
+  const lower = raw.toLowerCase();
+  if (!lower) return undefined;
+  if (lower.includes('bank')) return 'Bank Account Assistance';
+  if (lower.includes('renewal')) return 'Licence Renewal';
+  if (lower.includes('amend')) return 'Amendments';
+  if (lower.includes('pro')) return 'PRO Services';
+  if (lower.includes('account')) return 'Accounting';
+  if (lower.includes('tax') || lower.includes('vat')) return 'Tax';
+  if (lower.includes('visa')) return 'Visa';
+  if (lower.includes('formation') || lower.includes('setup') || lower.includes('license') || lower.includes('licence') || lower.includes('company')) {
+    return 'Company Formation';
+  }
+  return undefined;
 }
 
 function parseGoogleAdsOrStandardLead(
@@ -405,7 +460,7 @@ function parseGoogleAdsOrStandardLead(
     : `Organic · ${pageRef}`.slice(0, 80);
 
   const formLabel = sanitizeText(body.formLabel || body.formName || body.setupLabel, 80);
-  const refCode = sanitizeText(body.trackingCode || body.leadRef || body.inquiryId || body['Lead ID'], 60);
+  const refCode = sanitizeText(body.trackingCode || body.leadRef || body.inquiryId || body['Lead ID'], 40);
   const packageName = sanitizeText(body.packageName || body.setupLabel, 100);
   const businessActivity = sanitizeText(body.businessActivity || body.activity, 100);
   const serviceInterest = sanitizeText(body.serviceInterest, 120);
@@ -447,6 +502,7 @@ function parseGoogleAdsOrStandardLead(
     Number.isFinite(rawValue) && rawValue >= 0 && rawValue <= 100000000 ? rawValue : 28500;
 
   return {
+    leadCode: refCode || undefined,
     companyName,
     contactName,
     email,
@@ -456,6 +512,10 @@ function parseGoogleAdsOrStandardLead(
     dealValueAed,
     sourceChannel,
     notes: combinedNotes,
+    visasRequired: mapVisasBucket(visaCount),
+    preferredFreeZone: mapPreferredFreeZone(`${rawJurisdiction} ${packageName} ${landingUrl}`),
+    businessActivity: mapBusinessActivity(`${businessActivity} ${serviceType}`),
+    serviceRequired: mapServiceRequired(`${serviceType} ${serviceInterest} ${formLabel}`),
   };
 }
 
@@ -470,10 +530,43 @@ function inferEntitySlug(body: Record<string, unknown>, headerReferer: string): 
   return 'venturezone';
 }
 
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function resolveBrandEmailIdentity(brand?: string) {
+  const configuredFrom = sanitizeText(process.env.SIMPLY_BIZ_FROM_EMAIL, 160);
+  const cleanBrand = sanitizeText(brand, 80) || 'Simply Biz';
+  if (configuredFrom) {
+    return {
+      fromName: cleanBrand,
+      fromEmail: configuredFrom,
+      formattedFrom: configuredFrom.includes('<') ? configuredFrom : `${cleanBrand} <${configuredFrom}>`,
+    };
+  }
+  const lower = cleanBrand.toLowerCase();
+  const defaultAddr = lower.includes('simplybiznest')
+    ? 'info@simplybiznest.com'
+    : lower.includes('venturezone')
+    ? 'info@venturezoneuae.com'
+    : 'info@simply-biz.com';
+  return {
+    fromName: cleanBrand,
+    fromEmail: defaultAddr,
+    formattedFrom: `${cleanBrand} <${defaultAddr}>`,
+  };
+}
+
 export function createApiApp() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '256kb' }));
+  app.use('/api/documents/upload', express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '512kb' }));
   app.use(express.urlencoded({ extended: true, limit: '256kb' }));
 
   // Allow cross-origin requests from external websites (simply-biz.com, simplybiznest.com, venturezoneuae.com)
@@ -644,6 +737,339 @@ export function createApiApp() {
     res.json({ remaining });
   });
 
+  // --- Company Formation Document Upload & Secure Download ---
+  app.post('/api/documents/upload', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawFileName = sanitizeText(body.fileName, 200);
+    const mimeType = sanitizeText(body.mimeType, 120) || 'application/octet-stream';
+    const base64Input = typeof body.base64Data === 'string' ? body.base64Data.trim() : '';
+
+    if (!rawFileName || !base64Input) {
+      res.status(400).json({ error: 'File name and file contents are required.' });
+      return;
+    }
+
+    const baseName = path.basename(rawFileName).replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 160);
+    const cleanedB64 = base64Input.includes('base64,') ? base64Input.split('base64,')[1] : base64Input;
+    const buffer = Buffer.from(cleanedB64, 'base64');
+    if (buffer.length === 0 || buffer.length > 3 * 1024 * 1024) {
+      res.status(400).json({ error: 'Uploaded file must be between 1 byte and 3 MB.' });
+      return;
+    }
+
+    const docFileId = `df_${crypto.randomBytes(8).toString('hex')}`;
+    const storedRecord = {
+      docFileId,
+      fileName: baseName,
+      mimeType,
+      fileSizeBytes: buffer.length,
+      uploadedByUid: req.authUser?.uid || '',
+      base64: cleanedB64,
+      createdAt: new Date().toISOString(),
+    };
+
+    let saved = false;
+    if (getKvRestConfig()) {
+      await runKvCommand(['HSET', KV_DOCS_HASH_KEY, docFileId, JSON.stringify(storedRecord)]);
+      saved = true;
+    }
+
+    try {
+      if (!fs.existsSync(TMP_DOCS_DIR)) {
+        fs.mkdirSync(TMP_DOCS_DIR, { recursive: true });
+      }
+      const targetPath = path.resolve(TMP_DOCS_DIR, `${docFileId}.json`);
+      if (targetPath.startsWith(TMP_DOCS_DIR + path.sep)) {
+        fs.writeFileSync(targetPath, JSON.stringify(storedRecord), 'utf-8');
+        saved = true;
+      }
+    } catch {
+      // Ignore read-only fs if KV already saved
+    }
+
+    if (!saved) {
+      res.status(500).json({ error: 'Document storage unavailable in current server environment.' });
+      return;
+    }
+
+    res.status(201).json({
+      docFileId,
+      fileName: baseName,
+      mimeType,
+      fileSizeBytes: buffer.length,
+      storageUrl: `/api/documents/file/${docFileId}`,
+    });
+  });
+
+  app.get('/api/documents/file/:fileId', requireAuth, async (req: Request, res: Response) => {
+    const fileId = sanitizeText(req.params.fileId, 64);
+    if (!/^[a-zA-Z0-9_-]{4,64}$/.test(fileId)) {
+      res.status(400).json({ error: 'Invalid document file identifier.' });
+      return;
+    }
+
+    let record: {
+      fileName: string;
+      mimeType: string;
+      base64: string;
+    } | null = null;
+
+    if (getKvRestConfig()) {
+      const rawKv = await runKvCommand<string>(['HGET', KV_DOCS_HASH_KEY, fileId]);
+      if (rawKv) {
+        try {
+          record = JSON.parse(rawKv);
+        } catch {
+          record = null;
+        }
+      }
+    }
+
+    if (!record) {
+      try {
+        const targetPath = path.resolve(TMP_DOCS_DIR, `${fileId}.json`);
+        if (targetPath.startsWith(TMP_DOCS_DIR + path.sep) && fs.existsSync(targetPath)) {
+          record = JSON.parse(fs.readFileSync(targetPath, 'utf-8'));
+        }
+      } catch {
+        record = null;
+      }
+    }
+
+    if (!record?.base64) {
+      res.status(404).json({ error: 'Document file not found or expired in temporary storage.' });
+      return;
+    }
+
+    const buf = Buffer.from(record.base64, 'base64');
+    res.setHeader('Content-Type', record.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${record.fileName || 'document'}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(buf);
+  });
+
+  // --- Direct Email (as Simply Biz) & Call Communications ---
+  app.get('/api/communications/status', requireAuth, (_req, res) => {
+    const hasResend = Boolean((process.env.RESEND_API_KEY || '').trim());
+    const hasSmtp = Boolean(
+      (process.env.SMTP_HOST || '').trim() &&
+        (process.env.SMTP_USER || '').trim() &&
+        (process.env.SMTP_PASS || '').trim()
+    );
+    const hasTwilio = Boolean(
+      (process.env.TWILIO_ACCOUNT_SID || '').trim() &&
+        (process.env.TWILIO_AUTH_TOKEN || '').trim() &&
+        (process.env.TWILIO_FROM_NUMBER || '').trim()
+    );
+    const identity = resolveBrandEmailIdentity('Simply Biz');
+
+    res.json({
+      emailConfigured: hasResend || hasSmtp,
+      emailProvider: hasResend ? 'resend' : hasSmtp ? 'smtp' : 'none',
+      defaultFromName: identity.fromName,
+      defaultFromEmail: identity.fromEmail,
+      callConfigured: hasTwilio,
+      callProvider: hasTwilio ? 'twilio' : 'tel_dialer',
+    });
+  });
+
+  app.post('/api/communications/email', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const to = sanitizeText(body.to, 160);
+    const subject = sanitizeText(body.subject, 240);
+    const messageText = sanitizeText(body.body, 8000);
+    const senderBrand = sanitizeText(body.fromBrand, 80) || 'Simply Biz';
+    const replyTo = sanitizeText(body.replyTo || req.authUser?.email, 160);
+
+    if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+      res.status(400).json({ error: 'Please provide a valid recipient email address.' });
+      return;
+    }
+    if (!subject || !messageText) {
+      res.status(400).json({ error: 'Email subject and message body are required.' });
+      return;
+    }
+
+    const identity = resolveBrandEmailIdentity(senderBrand);
+    const mailtoUrl = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(messageText)}`;
+
+    const resendKey = (process.env.RESEND_API_KEY || '').trim();
+    if (resendKey) {
+      try {
+        const resp = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: identity.formattedFrom,
+            to: [to],
+            subject,
+            text: messageText,
+            ...(replyTo ? { reply_to: replyTo } : {}),
+          }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as { id?: string; message?: string };
+        if (!resp.ok) {
+          res.status(502).json({
+            sent: false,
+            configured: true,
+            provider: 'resend',
+            error: data.message || `Resend delivery failed (${resp.status}).`,
+            mailtoUrl,
+          });
+          return;
+        }
+        res.json({
+          sent: true,
+          configured: true,
+          provider: 'resend',
+          messageId: data.id || `res_${crypto.randomBytes(4).toString('hex')}`,
+          from: identity.formattedFrom,
+        });
+        return;
+      } catch (err) {
+        res.status(502).json({
+          sent: false,
+          configured: true,
+          provider: 'resend',
+          error: err instanceof Error ? err.message : 'Resend request error.',
+          mailtoUrl,
+        });
+        return;
+      }
+    }
+
+    const smtpHost = (process.env.SMTP_HOST || '').trim();
+    const smtpUser = (process.env.SMTP_USER || '').trim();
+    const smtpPass = (process.env.SMTP_PASS || '').trim();
+    if (smtpHost && smtpUser && smtpPass) {
+      try {
+        const smtpPort = Number(process.env.SMTP_PORT || 587);
+        const smtpSecure =
+          String(process.env.SMTP_SECURE || '').toLowerCase() === 'true' || smtpPort === 465;
+        const transporter = nodemailer.createTransport({
+          host: smtpHost,
+          port: Number.isFinite(smtpPort) ? smtpPort : 587,
+          secure: smtpSecure,
+          auth: {
+            user: smtpUser,
+            pass: smtpPass,
+          },
+        });
+        const fromAddress = (process.env.SIMPLY_BIZ_FROM_EMAIL || '').trim() || smtpUser;
+        const info = await transporter.sendMail({
+          from: fromAddress.includes('<') ? fromAddress : `${identity.fromName} <${fromAddress}>`,
+          to,
+          subject,
+          text: messageText,
+          replyTo: replyTo || undefined,
+        });
+        res.json({
+          sent: true,
+          configured: true,
+          provider: 'smtp',
+          messageId: info.messageId,
+          from: `${identity.fromName} <${fromAddress}>`,
+        });
+        return;
+      } catch (err) {
+        res.status(502).json({
+          sent: false,
+          configured: true,
+          provider: 'smtp',
+          error: err instanceof Error ? err.message : 'SMTP delivery failed.',
+          mailtoUrl,
+        });
+        return;
+      }
+    }
+
+    res.json({
+      sent: false,
+      configured: false,
+      provider: 'none',
+      from: identity.formattedFrom,
+      mailtoUrl,
+      message:
+        'Direct server email is not configured yet. Add RESEND_API_KEY (or SMTP_HOST, SMTP_USER, SMTP_PASS) and SIMPLY_BIZ_FROM_EMAIL in Vercel Environment Variables, or click "Open in Mail App" to send and log immediately.',
+    });
+  });
+
+  app.post('/api/communications/call', requireAuth, async (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const toPhone = sanitizeText(body.toPhone, 40).replace(/[^+\d]/g, '');
+    const agentPhone = sanitizeText(body.agentPhone, 40).replace(/[^+\d]/g, '');
+
+    if (!toPhone || toPhone.length < 5) {
+      res.status(400).json({ error: 'A valid client phone number is required.' });
+      return;
+    }
+
+    const telUrl = `tel:${toPhone}`;
+    const sid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
+    const token = (process.env.TWILIO_AUTH_TOKEN || '').trim();
+    const fromNumber = (process.env.TWILIO_FROM_NUMBER || '').trim();
+
+    if (sid && token && fromNumber && agentPhone && agentPhone.length >= 5) {
+      try {
+        const twiml = `<Response><Dial callerId="${escapeXml(fromNumber)}">${escapeXml(toPhone)}</Dial></Response>`;
+        const form = new URLSearchParams({
+          To: agentPhone,
+          From: fromNumber,
+          Twiml: twiml,
+        });
+        const resp = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Calls.json`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: form.toString(),
+        });
+        const data = (await resp.json().catch(() => ({}))) as { sid?: string; message?: string };
+        if (!resp.ok) {
+          res.status(502).json({
+            initiated: false,
+            configured: true,
+            mode: 'tel_dialer',
+            telUrl,
+            error: data.message || `Twilio call initiation failed (${resp.status}).`,
+          });
+          return;
+        }
+        res.json({
+          initiated: true,
+          configured: true,
+          mode: 'twilio',
+          callSid: data.sid,
+          telUrl,
+        });
+        return;
+      } catch (err) {
+        res.status(502).json({
+          initiated: false,
+          configured: true,
+          mode: 'tel_dialer',
+          telUrl,
+          error: err instanceof Error ? err.message : 'Twilio request failed.',
+        });
+        return;
+      }
+    }
+
+    res.json({
+      initiated: false,
+      configured: Boolean(sid && token && fromNumber),
+      mode: 'tel_dialer',
+      telUrl,
+      message: sid && token && fromNumber
+        ? 'Enter your advisor phone number to bridge via Twilio, or use your device dialer.'
+        : 'Using device phone dialer (add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER in Vercel to bridge calls automatically).',
+    });
+  });
+
   app.post('/api/sync/accounting', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const provider = sanitizeText(body.provider, 40);
@@ -708,7 +1134,27 @@ export function createApiApp() {
   app.post('/api/reports/export', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const rows = Array.isArray(body.rows) ? body.rows.slice(0, 500) : [];
-    const header = ['Entity', 'Company', 'Contact', 'Source', 'Stage', 'Jurisdiction', 'Department', 'Value_AED', 'Priority'];
+    const header = [
+      'Lead_ID',
+      'Entity',
+      'Company',
+      'Contact',
+      'Email',
+      'Phone',
+      'Customer_Type',
+      'Nationality',
+      'Service_Required',
+      'Jurisdiction',
+      'Free_Zone',
+      'Activity',
+      'Stage',
+      'Priority',
+      'Temperature',
+      'Quotation_Sent',
+      'Quotation_AED',
+      'Value_AED',
+      'Salesperson',
+    ];
     const escapeCsv = (val: unknown) => {
       const str = String(val ?? '').replace(/"/g, '""').slice(0, 200);
       return `"${str}"`;
@@ -720,15 +1166,25 @@ export function createApiApp() {
         const r = row as Record<string, unknown>;
         lines.push(
           [
+            escapeCsv(r.leadCode || r.id),
             escapeCsv(r.entityName),
             escapeCsv(r.companyName),
             escapeCsv(r.contactName),
-            escapeCsv(r.sourceChannel),
-            escapeCsv(r.stage),
+            escapeCsv(r.email),
+            escapeCsv(r.phone),
+            escapeCsv(r.customerType),
+            escapeCsv(r.nationality),
+            escapeCsv(r.serviceRequired || r.serviceType),
             escapeCsv(r.jurisdiction),
-            escapeCsv(r.department),
-            escapeCsv(r.dealValueAed),
+            escapeCsv(r.preferredFreeZone),
+            escapeCsv(r.businessActivity),
+            escapeCsv(r.stage),
             escapeCsv(r.priority),
+            escapeCsv(r.leadTemperature),
+            escapeCsv(r.quotationSent),
+            escapeCsv(r.quotationAmountAed),
+            escapeCsv(r.dealValueAed),
+            escapeCsv(r.assignedToName),
           ].join(',')
         );
       }

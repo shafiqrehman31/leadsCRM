@@ -5,8 +5,10 @@ export type EntityStatus = 'active' | 'upcoming' | 'archived';
 export type LeadStage =
   | 'new_lead'
   | 'contacted'
-  | 'not_answered'
-  | 'call_back'
+  | 'qualified'
+  | 'quotation_sent'
+  | 'negotiation'
+  | 'follow_up'
   | 'lead_closed'
   | 'lead_lost';
 
@@ -19,6 +21,42 @@ export type DepartmentName =
 export type TeamDepartmentName = DepartmentName | 'Executive';
 
 export type LeadPriority = 'high' | 'medium' | 'low';
+
+export type CustomerType = 'Individual' | 'Existing Company' | 'New Business';
+export type PreferredContactMethod = 'WhatsApp' | 'Phone' | 'Email';
+export type PreferredContactTime = 'Morning' | 'Afternoon' | 'Evening';
+export type ShareholdersCountOption = '1' | '2' | '3' | '4+';
+export type VisasRequiredOption = '0' | '1' | '2' | '3' | '4+';
+
+export type ServiceRequiredOption =
+  | 'Company Formation'
+  | 'Visa'
+  | 'Bank Account Assistance'
+  | 'Licence Renewal'
+  | 'Amendments'
+  | 'PRO Services'
+  | 'Accounting'
+  | 'Tax';
+
+export type JurisdictionOption = 'Dubai' | 'Sharjah' | 'Abu Dhabi' | 'Other Emirates';
+export type PreferredFreeZoneOption = 'IFZA' | 'Meydan' | 'SPC' | 'SHAMS' | 'RAKEZ' | 'Other';
+export type BusinessActivityOption =
+  | 'Consultancy'
+  | 'Trading'
+  | 'E-commerce'
+  | 'General Trading'
+  | 'IT'
+  | 'Other';
+export type LicenceTypeOption = 'Commercial' | 'Professional' | 'Industrial';
+export type OfficeRequirementOption = 'Flexi Desk' | 'Shared Office' | 'Private Office' | 'Not Sure';
+export type BankAccountRequiredOption = 'Yes' | 'No' | 'Already Have';
+export type TaxRegistrationRequiredOption = 'VAT' | 'Corporate Tax' | 'Both' | 'Not Sure';
+export type UrgencyOption = 'Immediate' | 'Within 7 Days' | 'Within 30 Days' | 'Researching';
+
+export type LeadTemperature = 'Hot' | 'Warm' | 'Cold';
+export type FollowUpActionOption = 'Call' | 'WhatsApp' | 'Email' | 'Meeting';
+export type QuotationSentOption = 'Yes' | 'No';
+export type LostReasonOption = 'Price' | 'Competitor' | 'No Response' | 'Changed Plans' | 'Other';
 
 export type DocumentCategory =
   | 'passport'
@@ -56,9 +94,23 @@ export type AutomationAction =
 
 export type AutomationChannel = 'email' | 'whatsapp' | 'push' | 'webhook';
 
-export type FollowUpChannel = 'email' | 'whatsapp' | 'call' | 'meeting';
+export type FollowUpChannel = 'email' | 'whatsapp' | 'call' | 'meeting' | 'document_collection';
 
 export type FollowUpStatus = 'scheduled' | 'sent' | 'completed' | 'overdue';
+
+export type LeadActivityType =
+  | 'lead_created'
+  | 'stage_changed'
+  | 'field_updated'
+  | 'assignee_changed'
+  | 'task_added'
+  | 'task_completed'
+  | 'document_uploaded'
+  | 'document_updated'
+  | 'email_sent'
+  | 'call_logged'
+  | 'formation_updated'
+  | 'automation_run';
 
 export type IntegrationProvider =
   | 'quickbooks'
@@ -101,6 +153,7 @@ export interface BusinessEntity {
 
 export interface Lead {
   id: string;
+  leadCode?: string;
   entityId: string;
   entityName: string;
   companyName: string;
@@ -118,6 +171,43 @@ export interface Lead {
   priority: LeadPriority;
   nextFollowUpAt?: string;
   notes?: string;
+
+  // A. Lead and customer information
+  customerType?: CustomerType;
+  countryOfResidence?: string;
+  nationality?: string;
+  preferredContactMethod?: PreferredContactMethod;
+  preferredContactTime?: PreferredContactTime;
+  shareholdersCount?: ShareholdersCountOption;
+  visasRequired?: VisasRequiredOption;
+
+  // B. Business requirements
+  serviceRequired?: ServiceRequiredOption;
+  preferredFreeZone?: PreferredFreeZoneOption;
+  businessActivity?: BusinessActivityOption;
+  licenceType?: LicenceTypeOption;
+  officeRequirement?: OfficeRequirementOption;
+  bankAccountRequired?: BankAccountRequiredOption;
+  taxRegistrationRequired?: TaxRegistrationRequiredOption;
+  urgency?: UrgencyOption;
+
+  // C. Sales and follow-up information
+  leadTemperature?: LeadTemperature;
+  lastContactDate?: string;
+  nextFollowUpAction?: FollowUpActionOption;
+  quotationSent?: QuotationSentOption;
+  quotationAmountAed?: number;
+  expectedClosingDate?: string;
+  lostReason?: LostReasonOption;
+
+  // Company Formation section
+  proposedName1?: string;
+  proposedName2?: string;
+  proposedName3?: string;
+  shareCapitalAed?: string;
+  formationStatus?: string;
+  formationNotes?: string;
+
   memberUids?: string[];
   memberEmails?: string[];
   ownerId: string;
@@ -135,6 +225,11 @@ export interface ComplianceDocument {
   status: DocumentStatus;
   storageProvider: StorageProvider;
   storageUrl?: string;
+  fileName?: string;
+  mimeType?: string;
+  fileSizeBytes?: number;
+  uploadedByUid?: string;
+  uploadedByName?: string;
   expiryDate?: string;
   verifiedByUid?: string;
   notes?: string;
@@ -142,6 +237,22 @@ export interface ComplianceDocument {
   ownerId: string;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
+}
+
+export interface LeadActivity {
+  id: string;
+  leadId: string;
+  entityId: string;
+  actorUid: string;
+  actorName: string;
+  actorEmail: string;
+  actionType: LeadActivityType;
+  summary: string;
+  details?: string;
+  memberUids?: string[];
+  memberEmails?: string[];
+  ownerId: string;
+  createdAt?: Timestamp | string;
 }
 
 export interface AutomationRule {
@@ -178,6 +289,8 @@ export interface FollowUpTask {
   status: FollowUpStatus;
   automated: boolean;
   assignedToUid: string;
+  assignedToName?: string;
+  notes?: string;
   memberUids?: string[];
   ownerId: string;
   createdAt?: Timestamp | string;
@@ -261,15 +374,74 @@ export const PIPELINE_STAGES: Array<{
   id: LeadStage;
   label: string;
   shortLabel: string;
+  description: string;
   accentBar: string;
   colorClass: string;
 }> = [
-  { id: 'new_lead', label: 'New Lead', shortLabel: 'New Lead', accentBar: 'bg-sky-500', colorClass: 'text-sky-600 dark:text-sky-400' },
-  { id: 'contacted', label: 'Contacted', shortLabel: 'Contacted', accentBar: 'bg-indigo-500', colorClass: 'text-indigo-600 dark:text-indigo-400' },
-  { id: 'not_answered', label: 'Not Answered', shortLabel: 'Not Answered', accentBar: 'bg-amber-500', colorClass: 'text-amber-600 dark:text-amber-400' },
-  { id: 'call_back', label: 'Call back', shortLabel: 'Call back', accentBar: 'bg-violet-500', colorClass: 'text-violet-600 dark:text-violet-400' },
-  { id: 'lead_closed', label: 'Lead Closed', shortLabel: 'Lead Closed', accentBar: 'bg-emerald-500', colorClass: 'text-emerald-600 dark:text-emerald-400' },
-  { id: 'lead_lost', label: 'Lead Lost', shortLabel: 'Lead Lost', accentBar: 'bg-rose-500', colorClass: 'text-rose-600 dark:text-rose-400' },
+  {
+    id: 'new_lead',
+    label: 'New Lead',
+    shortLabel: 'New Lead',
+    description: 'Received but not contacted.',
+    accentBar: 'bg-sky-500',
+    colorClass: 'text-sky-600 dark:text-sky-400',
+  },
+  {
+    id: 'contacted',
+    label: 'Contacted',
+    shortLabel: 'Contacted',
+    description: 'Initial conversation completed.',
+    accentBar: 'bg-indigo-500',
+    colorClass: 'text-indigo-600 dark:text-indigo-400',
+  },
+  {
+    id: 'qualified',
+    label: 'Qualified',
+    shortLabel: 'Qualified',
+    description: 'Requirements and budget established.',
+    accentBar: 'bg-cyan-500',
+    colorClass: 'text-cyan-600 dark:text-cyan-400',
+  },
+  {
+    id: 'quotation_sent',
+    label: 'Quotation Sent',
+    shortLabel: 'Quotation',
+    description: 'Proposal or package provided.',
+    accentBar: 'bg-violet-500',
+    colorClass: 'text-violet-600 dark:text-violet-400',
+  },
+  {
+    id: 'negotiation',
+    label: 'Negotiation',
+    shortLabel: 'Negotiation',
+    description: 'Discussing price and terms.',
+    accentBar: 'bg-amber-500',
+    colorClass: 'text-amber-600 dark:text-amber-400',
+  },
+  {
+    id: 'follow_up',
+    label: 'Follow-up',
+    shortLabel: 'Follow-up',
+    description: 'Awaiting client response.',
+    accentBar: 'bg-orange-500',
+    colorClass: 'text-orange-600 dark:text-orange-400',
+  },
+  {
+    id: 'lead_closed',
+    label: 'Won / Closed',
+    shortLabel: 'Won / Closed',
+    description: 'Client confirmed and payment received.',
+    accentBar: 'bg-emerald-500',
+    colorClass: 'text-emerald-600 dark:text-emerald-400',
+  },
+  {
+    id: 'lead_lost',
+    label: 'Lost',
+    shortLabel: 'Lost',
+    description: 'Client declined or went elsewhere.',
+    accentBar: 'bg-rose-500',
+    colorClass: 'text-rose-600 dark:text-rose-400',
+  },
 ];
 
 export function normalizeLeadStage(rawStage: string): LeadStage {
@@ -278,14 +450,20 @@ export function normalizeLeadStage(rawStage: string): LeadStage {
     case 'new_inquiry':
       return 'new_lead';
     case 'contacted':
-    case 'discovery_kyc':
-    case 'license_processing':
-      return 'contacted';
     case 'not_answered':
-      return 'not_answered';
-    case 'call_back':
+      return 'contacted';
+    case 'qualified':
+    case 'discovery_kyc':
+      return 'qualified';
+    case 'quotation_sent':
     case 'proposal_sent':
-      return 'call_back';
+      return 'quotation_sent';
+    case 'negotiation':
+    case 'license_processing':
+      return 'negotiation';
+    case 'follow_up':
+    case 'call_back':
+      return 'follow_up';
     case 'lead_closed':
     case 'closed_won':
       return 'lead_closed';
@@ -303,6 +481,213 @@ export function classifyLeadSource(sourceChannel: string): 'google_ads' | 'organ
     return 'google_ads';
   }
   return 'organic';
+}
+
+export const CUSTOMER_TYPE_OPTIONS: CustomerType[] = ['Individual', 'Existing Company', 'New Business'];
+export const PREFERRED_CONTACT_METHOD_OPTIONS: PreferredContactMethod[] = ['WhatsApp', 'Phone', 'Email'];
+export const PREFERRED_CONTACT_TIME_OPTIONS: PreferredContactTime[] = ['Morning', 'Afternoon', 'Evening'];
+export const SHAREHOLDERS_COUNT_OPTIONS: ShareholdersCountOption[] = ['1', '2', '3', '4+'];
+export const VISAS_REQUIRED_OPTIONS: VisasRequiredOption[] = ['0', '1', '2', '3', '4+'];
+
+export const SERVICE_REQUIRED_OPTIONS: ServiceRequiredOption[] = [
+  'Company Formation',
+  'Visa',
+  'Bank Account Assistance',
+  'Licence Renewal',
+  'Amendments',
+  'PRO Services',
+  'Accounting',
+  'Tax',
+];
+
+export const JURISDICTION_OPTIONS: JurisdictionOption[] = [
+  'Dubai',
+  'Sharjah',
+  'Abu Dhabi',
+  'Other Emirates',
+];
+
+export const PREFERRED_FREE_ZONE_OPTIONS: PreferredFreeZoneOption[] = [
+  'IFZA',
+  'Meydan',
+  'SPC',
+  'SHAMS',
+  'RAKEZ',
+  'Other',
+];
+
+export const BUSINESS_ACTIVITY_OPTIONS: BusinessActivityOption[] = [
+  'Consultancy',
+  'Trading',
+  'E-commerce',
+  'General Trading',
+  'IT',
+  'Other',
+];
+
+export const LICENCE_TYPE_OPTIONS: LicenceTypeOption[] = ['Commercial', 'Professional', 'Industrial'];
+export const OFFICE_REQUIREMENT_OPTIONS: OfficeRequirementOption[] = [
+  'Flexi Desk',
+  'Shared Office',
+  'Private Office',
+  'Not Sure',
+];
+export const BANK_ACCOUNT_REQUIRED_OPTIONS: BankAccountRequiredOption[] = ['Yes', 'No', 'Already Have'];
+export const TAX_REGISTRATION_REQUIRED_OPTIONS: TaxRegistrationRequiredOption[] = [
+  'VAT',
+  'Corporate Tax',
+  'Both',
+  'Not Sure',
+];
+export const URGENCY_OPTIONS: UrgencyOption[] = [
+  'Immediate',
+  'Within 7 Days',
+  'Within 30 Days',
+  'Researching',
+];
+export const LEAD_TEMPERATURE_OPTIONS: LeadTemperature[] = ['Hot', 'Warm', 'Cold'];
+export const FOLLOW_UP_ACTION_OPTIONS: FollowUpActionOption[] = ['Call', 'WhatsApp', 'Email', 'Meeting'];
+export const QUOTATION_SENT_OPTIONS: QuotationSentOption[] = ['Yes', 'No'];
+export const LOST_REASON_OPTIONS: LostReasonOption[] = [
+  'Price',
+  'Competitor',
+  'No Response',
+  'Changed Plans',
+  'Other',
+];
+
+export const TASK_CHANNEL_OPTIONS: Array<{ id: FollowUpChannel; label: string }> = [
+  { id: 'call', label: 'Call' },
+  { id: 'email', label: 'Email' },
+  { id: 'meeting', label: 'Meeting' },
+  { id: 'document_collection', label: 'Document collection' },
+  { id: 'whatsapp', label: 'WhatsApp' },
+];
+
+export const COUNTRY_OPTIONS: string[] = [
+  'United Arab Emirates',
+  'Saudi Arabia',
+  'United Kingdom',
+  'United States',
+  'India',
+  'Pakistan',
+  'Egypt',
+  'Jordan',
+  'Lebanon',
+  'Kuwait',
+  'Qatar',
+  'Bahrain',
+  'Oman',
+  'Afghanistan',
+  'Albania',
+  'Algeria',
+  'Argentina',
+  'Armenia',
+  'Australia',
+  'Austria',
+  'Azerbaijan',
+  'Bangladesh',
+  'Belarus',
+  'Belgium',
+  'Brazil',
+  'Bulgaria',
+  'Canada',
+  'China',
+  'Colombia',
+  'Croatia',
+  'Cyprus',
+  'Czech Republic',
+  'Denmark',
+  'Estonia',
+  'Ethiopia',
+  'Finland',
+  'France',
+  'Georgia',
+  'Germany',
+  'Ghana',
+  'Greece',
+  'Hong Kong',
+  'Hungary',
+  'Indonesia',
+  'Iran',
+  'Iraq',
+  'Ireland',
+  'Israel',
+  'Italy',
+  'Japan',
+  'Kazakhstan',
+  'Kenya',
+  'Latvia',
+  'Libya',
+  'Lithuania',
+  'Luxembourg',
+  'Malaysia',
+  'Maldives',
+  'Malta',
+  'Mauritius',
+  'Mexico',
+  'Morocco',
+  'Nepal',
+  'Netherlands',
+  'New Zealand',
+  'Nigeria',
+  'Norway',
+  'Palestine',
+  'Philippines',
+  'Poland',
+  'Portugal',
+  'Romania',
+  'Russia',
+  'Serbia',
+  'Singapore',
+  'Slovakia',
+  'South Africa',
+  'South Korea',
+  'Spain',
+  'Sri Lanka',
+  'Sudan',
+  'Sweden',
+  'Switzerland',
+  'Syria',
+  'Taiwan',
+  'Thailand',
+  'Tunisia',
+  'Turkey',
+  'Ukraine',
+  'Uzbekistan',
+  'Vietnam',
+  'Yemen',
+  'Zimbabwe',
+  'Other',
+];
+
+export function generateLeadCode(entityId: string, uniqueSeed?: string): string {
+  const prefix =
+    entityId === 'simply-biz'
+      ? 'SB'
+      : entityId === 'simplybiznest'
+      ? 'SBN'
+      : entityId === 'venturezone'
+      ? 'VZ'
+      : 'LD';
+  const base = (uniqueSeed || `${Date.now()}${Math.floor(Math.random() * 1000)}`)
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .slice(-5)
+    .toUpperCase();
+  return `${prefix}-${base || Math.floor(10000 + Math.random() * 90000)}`;
+}
+
+export function normalizeJurisdictionForForm(raw: string | undefined): JurisdictionOption {
+  const lower = (raw || '').toLowerCase();
+  if (lower.includes('sharjah') || lower.includes('shams') || lower.includes('spc')) return 'Sharjah';
+  if (lower.includes('abu dhabi') || lower.includes('adgm') || lower.includes('khalifa')) return 'Abu Dhabi';
+  if (lower.includes('dubai') || lower.includes('ifza') || lower.includes('meydan') || lower.includes('dmcc') || lower.includes('difc') || lower.includes('mainland')) {
+    return 'Dubai';
+  }
+  if (lower.includes('other') || lower.includes('rakez') || lower.includes('ajman') || lower.includes('fujairah') || lower.includes('rak')) {
+    return 'Other Emirates';
+  }
+  return 'Dubai';
 }
 
 export const DOC_CATEGORIES: Array<{ id: DocumentCategory; label: string }> = [
@@ -416,6 +801,8 @@ export const FIELD_LIMITS = {
   ruleNameMax: 140,
   templateMax: 1000,
   subjectMax: 200,
+  activitySummaryMax: 240,
+  activityDetailsMax: 1000,
 };
 
 export function sanitizeId(input: string): string {
@@ -434,10 +821,45 @@ export function formatTimestamp(value: unknown): string {
   if (!value) return 'Just now';
   if (typeof value === 'string') {
     const d = new Date(value);
-    return Number.isNaN(d.getTime()) ? value : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    return Number.isNaN(d.getTime())
+      ? value
+      : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
   }
-  if (typeof value === 'object' && value !== null && 'toDate' in value && typeof (value as { toDate: () => Date }).toDate === 'function') {
-    return (value as { toDate: () => Date }).toDate().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'toDate' in value &&
+    typeof (value as { toDate: () => Date }).toDate === 'function'
+  ) {
+    return (value as { toDate: () => Date }).toDate().toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
   }
   return 'Just now';
+}
+
+export function formatDateTime(value: unknown): string {
+  if (!value) return 'Just now';
+  let date: Date | null = null;
+  if (typeof value === 'string') {
+    const d = new Date(value);
+    if (!Number.isNaN(d.getTime())) date = d;
+  } else if (
+    typeof value === 'object' &&
+    value !== null &&
+    'toDate' in value &&
+    typeof (value as { toDate: () => Date }).toDate === 'function'
+  ) {
+    date = (value as { toDate: () => Date }).toDate();
+  }
+  if (!date) return 'Just now';
+  return date.toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }

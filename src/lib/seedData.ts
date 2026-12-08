@@ -59,13 +59,37 @@ export async function ensureUserAndWorkspaceSeed(
     const userRef = doc(db, 'users', uid);
     const userSnap = await getDoc(userRef);
     if (!userSnap.exists()) {
+      let grantedRole: UserRole = isBootAdmin ? 'super_admin' : 'viewer';
+      let grantedDept: TeamDepartmentName = isBootAdmin ? 'Executive' : 'Sales & Advisory';
+      let grantedEntities: string[] = isBootAdmin ? ['all'] : [];
+
+      if (!isBootAdmin && email) {
+        try {
+          const grantId = `grant_${sanitizeId(email.toLowerCase())}`;
+          const grantSnap = await getDoc(doc(db, 'access_grants', grantId));
+          if (grantSnap.exists()) {
+            const g = grantSnap.data() as AccessGrant;
+            if (g.status !== 'suspended') {
+              grantedRole = g.role;
+              grantedDept = g.department;
+              grantedEntities =
+                g.role === 'super_admin' || !g.allowedEntityIds?.length
+                  ? ['all']
+                  : g.allowedEntityIds;
+            }
+          }
+        } catch (grantErr) {
+          console.warn('Access grant lookup during user seed skipped:', grantErr);
+        }
+      }
+
       await setDoc(userRef, {
         uid,
         displayName: (displayName || email.split('@')[0] || 'Team Member').slice(0, 120),
         email: email.slice(0, 160),
-        role: isBootAdmin ? 'super_admin' : 'viewer',
-        department: isBootAdmin ? 'Executive' : 'Sales & Advisory',
-        allowedEntityIds: isBootAdmin ? ['all'] : [],
+        role: grantedRole,
+        department: grantedDept,
+        allowedEntityIds: grantedEntities,
         pushEnabled: true,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -534,10 +558,14 @@ export interface WorkspaceSyncResult {
 const VALID_STAGES = new Set([
   'new_lead',
   'contacted',
-  'not_answered',
-  'call_back',
+  'qualified',
+  'quotation_sent',
+  'negotiation',
+  'follow_up',
   'lead_closed',
   'lead_lost',
+  'not_answered',
+  'call_back',
   'new_inquiry',
   'discovery_kyc',
   'proposal_sent',
@@ -611,11 +639,61 @@ function buildSanitizedLeadPayload(
     updatedAt: serverTimestamp(),
   };
 
+  if (typeof raw.leadCode === 'string' && raw.leadCode) {
+    payload.leadCode = raw.leadCode.slice(0, 40);
+  }
   if (typeof raw.nextFollowUpAt === 'string') {
     payload.nextFollowUpAt = raw.nextFollowUpAt.slice(0, 40);
   }
   if (typeof raw.notes === 'string') {
     payload.notes = raw.notes.slice(0, 2000);
+  }
+  const optionalStringMax: Array<[string, number]> = [
+    ['countryOfResidence', 100],
+    ['nationality', 100],
+    ['lastContactDate', 40],
+    ['expectedClosingDate', 40],
+    ['proposedName1', 140],
+    ['proposedName2', 140],
+    ['proposedName3', 140],
+    ['shareCapitalAed', 60],
+    ['formationStatus', 80],
+    ['formationNotes', 1500],
+  ];
+  for (const [key, max] of optionalStringMax) {
+    if (typeof raw[key] === 'string' && (raw[key] as string).trim()) {
+      payload[key] = (raw[key] as string).trim().slice(0, max);
+    }
+  }
+  const optionalEnums: Record<string, Set<string>> = {
+    customerType: new Set(['Individual', 'Existing Company', 'New Business']),
+    preferredContactMethod: new Set(['WhatsApp', 'Phone', 'Email']),
+    preferredContactTime: new Set(['Morning', 'Afternoon', 'Evening']),
+    shareholdersCount: new Set(['1', '2', '3', '4+']),
+    visasRequired: new Set(['0', '1', '2', '3', '4+']),
+    serviceRequired: new Set(['Company Formation', 'Visa', 'Bank Account Assistance', 'Licence Renewal', 'Amendments', 'PRO Services', 'Accounting', 'Tax']),
+    preferredFreeZone: new Set(['IFZA', 'Meydan', 'SPC', 'SHAMS', 'RAKEZ', 'Other']),
+    businessActivity: new Set(['Consultancy', 'Trading', 'E-commerce', 'General Trading', 'IT', 'Other']),
+    licenceType: new Set(['Commercial', 'Professional', 'Industrial']),
+    officeRequirement: new Set(['Flexi Desk', 'Shared Office', 'Private Office', 'Not Sure']),
+    bankAccountRequired: new Set(['Yes', 'No', 'Already Have']),
+    taxRegistrationRequired: new Set(['VAT', 'Corporate Tax', 'Both', 'Not Sure']),
+    urgency: new Set(['Immediate', 'Within 7 Days', 'Within 30 Days', 'Researching']),
+    leadTemperature: new Set(['Hot', 'Warm', 'Cold']),
+    nextFollowUpAction: new Set(['Call', 'WhatsApp', 'Email', 'Meeting']),
+    quotationSent: new Set(['Yes', 'No']),
+    lostReason: new Set(['Price', 'Competitor', 'No Response', 'Changed Plans', 'Other']),
+  };
+  for (const [key, allowed] of Object.entries(optionalEnums)) {
+    if (typeof raw[key] === 'string' && allowed.has(raw[key] as string)) {
+      payload[key] = raw[key];
+    }
+  }
+  if (raw.quotationAmountAed !== undefined) {
+    const qAmt = Number(raw.quotationAmountAed);
+    if (Number.isFinite(qAmt) && qAmt >= 0 && qAmt <= 100000000) {
+      payload.quotationAmountAed = qAmt;
+    }
   }
 
   return payload;
@@ -630,7 +708,7 @@ export async function syncWorkspaceAccessPermissionsDetailed(
   adminUid: string,
   adminEmail: string
 ): Promise<WorkspaceSyncResult> {
-  const [usersSnap, adminsSnap, grantsSnap, entitiesSnap, leadsSnap, autoSnap, fuSnap, teamSnap, docsSnap, intSnap] =
+  const [usersSnap, adminsSnap, grantsSnap, entitiesSnap, leadsSnap, autoSnap, fuSnap, teamSnap, docsSnap, intSnap, actSnap] =
     await Promise.all([
       getDocs(collection(db, 'users')),
       getDocs(collection(db, 'admins')),
@@ -642,6 +720,7 @@ export async function syncWorkspaceAccessPermissionsDetailed(
       getDocs(collection(db, 'team_directory')),
       getDocs(collection(db, 'documents')).catch(() => null),
       getDocs(collection(db, 'integrations')).catch(() => null),
+      getDocs(collection(db, 'lead_activities')).catch(() => null),
     ]);
 
   const usersByUid = new Map<string, UserPrivateProfile>();
@@ -900,6 +979,26 @@ export async function syncWorkspaceAccessPermissionsDetailed(
           : uniqueStrings(Array.from(entityUids.get(data.entityScope) || globalUids), 30);
       if (!listsEqual(data.memberUids, nextUids)) {
         pendingOps.push(() => safeUpdateDoc(d.ref, `integrations/${d.id}`, { memberUids: nextUids }));
+      }
+    }
+  }
+
+  if (actSnap) {
+    for (const d of actSnap.docs) {
+      const data = d.data() as { entityId: string; memberUids?: string[]; memberEmails?: string[] };
+      const nextUids = uniqueStrings(Array.from(entityUids.get(data.entityId) || globalUids), 30);
+      const nextEmails = uniqueStrings(Array.from(entityEmails.get(data.entityId) || globalEmails), 30);
+      if (!listsEqual(data.memberUids, nextUids) || !listsEqual(data.memberEmails, nextEmails)) {
+        pendingOps.push(() =>
+          updateDoc(d.ref, { memberUids: nextUids, memberEmails: nextEmails })
+            .then(() => {
+              updatedDocs += 1;
+            })
+            .catch((err) => {
+              failedDocs += 1;
+              lastError = err instanceof Error ? err.message : String(err);
+            })
+        );
       }
     }
   }

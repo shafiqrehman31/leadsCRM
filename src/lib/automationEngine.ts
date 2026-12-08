@@ -119,6 +119,7 @@ export async function runMatchingAutomations(params: {
           status: 'scheduled',
           automated: true,
           assignedToUid: lead.assignedToUid || actorUid,
+          assignedToName: (lead.assignedToName || 'Advisor').slice(0, 120),
           memberUids: Array.from(new Set([...(lead.memberUids || []), actorUid])),
           ownerId: actorUid,
           createdAt: serverTimestamp(),
