@@ -87,8 +87,8 @@ service cloud.firestore {
     function isWorkspaceMember(data) {
       return isSignedIn() && (
         data.ownerId == request.auth.uid
-        || (data.keys().hasAny(['memberUids']) && data.memberUids is list && request.auth.uid in data.memberUids)
-        || (data.keys().hasAny(['memberEmails']) && data.memberEmails is list && ('email' in request.auth.token) && request.auth.token.email is string && (request.auth.token.email in data.memberEmails || request.auth.token.email.lower() in data.memberEmails))
+        || ('memberUids' in data && data.memberUids is list && request.auth.uid in data.memberUids)
+        || ('memberEmails' in data && data.memberEmails is list && ('email' in request.auth.token) && request.auth.token.email is string && (request.auth.token.email in data.memberEmails || request.auth.token.email.lower() in data.memberEmails))
       );
     }
 
@@ -118,8 +118,8 @@ service cloud.firestore {
         && data.jurisdictionFocus is string && data.jurisdictionFocus.size() >= 2 && data.jurisdictionFocus.size() <= 120
         && data.status in ['active', 'upcoming', 'archived']
         && data.monthlyTargetAed is number && data.monthlyTargetAed >= 0 && data.monthlyTargetAed <= 100000000
-        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
-        && (!data.keys().hasAny(['memberEmails']) || isBoundedStringList(data.memberEmails, 30, 160))
+        && (!('memberUids' in data) || isBoundedStringList(data.memberUids, 30, 128))
+        && (!('memberEmails' in data) || isBoundedStringList(data.memberEmails, 30, 160))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -144,7 +144,7 @@ service cloud.firestore {
           'memberUids', 'memberEmails', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
-        && (!data.keys().hasAny(['leadCode']) || (data.leadCode is string && data.leadCode.size() <= 40))
+        && (!('leadCode' in data) || (data.leadCode is string && data.leadCode.size() <= 40))
         && isValidId(data.entityId)
         && data.entityName is string && data.entityName.size() >= 2 && data.entityName.size() <= 100
         && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 140
@@ -163,38 +163,38 @@ service cloud.firestore {
         && data.assignedToName is string && data.assignedToName.size() >= 2 && data.assignedToName.size() <= 120
         && data.department in ['Sales & Advisory', 'PRO & Government', 'Legal & Licensing', 'Accounting & Tax']
         && data.priority in ['high', 'medium', 'low']
-        && (!data.keys().hasAny(['nextFollowUpAt']) || (data.nextFollowUpAt is string && data.nextFollowUpAt.size() <= 40))
-        && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 2000))
-        && (!data.keys().hasAny(['customerType']) || data.customerType in ['Individual', 'Existing Company', 'New Business'])
-        && (!data.keys().hasAny(['countryOfResidence']) || (data.countryOfResidence is string && data.countryOfResidence.size() <= 100))
-        && (!data.keys().hasAny(['nationality']) || (data.nationality is string && data.nationality.size() <= 100))
-        && (!data.keys().hasAny(['preferredContactMethod']) || data.preferredContactMethod in ['WhatsApp', 'Phone', 'Email'])
-        && (!data.keys().hasAny(['preferredContactTime']) || data.preferredContactTime in ['Morning', 'Afternoon', 'Evening'])
-        && (!data.keys().hasAny(['shareholdersCount']) || data.shareholdersCount in ['1', '2', '3', '4+'])
-        && (!data.keys().hasAny(['visasRequired']) || data.visasRequired in ['0', '1', '2', '3', '4+'])
-        && (!data.keys().hasAny(['serviceRequired']) || data.serviceRequired in ['Company Formation', 'Visa', 'Bank Account Assistance', 'Licence Renewal', 'Amendments', 'PRO Services', 'Accounting', 'Tax'])
-        && (!data.keys().hasAny(['preferredFreeZone']) || data.preferredFreeZone in ['IFZA', 'Meydan', 'SPC', 'SHAMS', 'RAKEZ', 'Other'])
-        && (!data.keys().hasAny(['businessActivity']) || data.businessActivity in ['Consultancy', 'Trading', 'E-commerce', 'General Trading', 'IT', 'Other'])
-        && (!data.keys().hasAny(['licenceType']) || data.licenceType in ['Commercial', 'Professional', 'Industrial'])
-        && (!data.keys().hasAny(['officeRequirement']) || data.officeRequirement in ['Flexi Desk', 'Shared Office', 'Private Office', 'Not Sure'])
-        && (!data.keys().hasAny(['bankAccountRequired']) || data.bankAccountRequired in ['Yes', 'No', 'Already Have'])
-        && (!data.keys().hasAny(['taxRegistrationRequired']) || data.taxRegistrationRequired in ['VAT', 'Corporate Tax', 'Both', 'Not Sure'])
-        && (!data.keys().hasAny(['urgency']) || data.urgency in ['Immediate', 'Within 7 Days', 'Within 30 Days', 'Researching'])
-        && (!data.keys().hasAny(['leadTemperature']) || data.leadTemperature in ['Hot', 'Warm', 'Cold'])
-        && (!data.keys().hasAny(['lastContactDate']) || (data.lastContactDate is string && data.lastContactDate.size() <= 40))
-        && (!data.keys().hasAny(['nextFollowUpAction']) || data.nextFollowUpAction in ['Call', 'WhatsApp', 'Email', 'Meeting'])
-        && (!data.keys().hasAny(['quotationSent']) || data.quotationSent in ['Yes', 'No'])
-        && (!data.keys().hasAny(['quotationAmountAed']) || (data.quotationAmountAed is number && data.quotationAmountAed >= 0 && data.quotationAmountAed <= 100000000))
-        && (!data.keys().hasAny(['expectedClosingDate']) || (data.expectedClosingDate is string && data.expectedClosingDate.size() <= 40))
-        && (!data.keys().hasAny(['lostReason']) || data.lostReason in ['Price', 'Competitor', 'No Response', 'Changed Plans', 'Other'])
-        && (!data.keys().hasAny(['proposedName1']) || (data.proposedName1 is string && data.proposedName1.size() <= 140))
-        && (!data.keys().hasAny(['proposedName2']) || (data.proposedName2 is string && data.proposedName2.size() <= 140))
-        && (!data.keys().hasAny(['proposedName3']) || (data.proposedName3 is string && data.proposedName3.size() <= 140))
-        && (!data.keys().hasAny(['shareCapitalAed']) || (data.shareCapitalAed is string && data.shareCapitalAed.size() <= 60))
-        && (!data.keys().hasAny(['formationStatus']) || (data.formationStatus is string && data.formationStatus.size() <= 80))
-        && (!data.keys().hasAny(['formationNotes']) || (data.formationNotes is string && data.formationNotes.size() <= 1500))
-        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
-        && (!data.keys().hasAny(['memberEmails']) || isBoundedStringList(data.memberEmails, 30, 160))
+        && (!('nextFollowUpAt' in data) || (data.nextFollowUpAt is string && data.nextFollowUpAt.size() <= 40))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
+        && (!('customerType' in data) || data.customerType in ['Individual', 'Existing Company', 'New Business'])
+        && (!('countryOfResidence' in data) || (data.countryOfResidence is string && data.countryOfResidence.size() <= 100))
+        && (!('nationality' in data) || (data.nationality is string && data.nationality.size() <= 100))
+        && (!('preferredContactMethod' in data) || data.preferredContactMethod in ['WhatsApp', 'Phone', 'Email'])
+        && (!('preferredContactTime' in data) || data.preferredContactTime in ['Morning', 'Afternoon', 'Evening'])
+        && (!('shareholdersCount' in data) || data.shareholdersCount in ['1', '2', '3', '4+'])
+        && (!('visasRequired' in data) || data.visasRequired in ['0', '1', '2', '3', '4+'])
+        && (!('serviceRequired' in data) || data.serviceRequired in ['Company Formation', 'Visa', 'Bank Account Assistance', 'Licence Renewal', 'Amendments', 'PRO Services', 'Accounting', 'Tax'])
+        && (!('preferredFreeZone' in data) || data.preferredFreeZone in ['IFZA', 'Meydan', 'SPC', 'SHAMS', 'RAKEZ', 'Other'])
+        && (!('businessActivity' in data) || data.businessActivity in ['Consultancy', 'Trading', 'E-commerce', 'General Trading', 'IT', 'Other'])
+        && (!('licenceType' in data) || data.licenceType in ['Commercial', 'Professional', 'Industrial'])
+        && (!('officeRequirement' in data) || data.officeRequirement in ['Flexi Desk', 'Shared Office', 'Private Office', 'Not Sure'])
+        && (!('bankAccountRequired' in data) || data.bankAccountRequired in ['Yes', 'No', 'Already Have'])
+        && (!('taxRegistrationRequired' in data) || data.taxRegistrationRequired in ['VAT', 'Corporate Tax', 'Both', 'Not Sure'])
+        && (!('urgency' in data) || data.urgency in ['Immediate', 'Within 7 Days', 'Within 30 Days', 'Researching'])
+        && (!('leadTemperature' in data) || data.leadTemperature in ['Hot', 'Warm', 'Cold'])
+        && (!('lastContactDate' in data) || (data.lastContactDate is string && data.lastContactDate.size() <= 40))
+        && (!('nextFollowUpAction' in data) || data.nextFollowUpAction in ['Call', 'WhatsApp', 'Email', 'Meeting'])
+        && (!('quotationSent' in data) || data.quotationSent in ['Yes', 'No'])
+        && (!('quotationAmountAed' in data) || (data.quotationAmountAed is number && data.quotationAmountAed >= 0 && data.quotationAmountAed <= 100000000))
+        && (!('expectedClosingDate' in data) || (data.expectedClosingDate is string && data.expectedClosingDate.size() <= 40))
+        && (!('lostReason' in data) || data.lostReason in ['Price', 'Competitor', 'No Response', 'Changed Plans', 'Other'])
+        && (!('proposedName1' in data) || (data.proposedName1 is string && data.proposedName1.size() <= 140))
+        && (!('proposedName2' in data) || (data.proposedName2 is string && data.proposedName2.size() <= 140))
+        && (!('proposedName3' in data) || (data.proposedName3 is string && data.proposedName3.size() <= 140))
+        && (!('shareCapitalAed' in data) || (data.shareCapitalAed is string && data.shareCapitalAed.size() <= 60))
+        && (!('formationStatus' in data) || (data.formationStatus is string && data.formationStatus.size() <= 80))
+        && (!('formationNotes' in data) || (data.formationNotes is string && data.formationNotes.size() <= 1500))
+        && (!('memberUids' in data) || isBoundedStringList(data.memberUids, 30, 128))
+        && (!('memberEmails' in data) || isBoundedStringList(data.memberEmails, 30, 160))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -219,16 +219,16 @@ service cloud.firestore {
         && data.category in ['passport', 'emirates_id', 'visa_permit', 'trade_name', 'initial_approval', 'moa_aoa', 'ejari_lease', 'tax_vat', 'bank_kyc']
         && data.status in ['missing', 'pending_review', 'verified', 'expiring_soon', 'rejected']
         && data.storageProvider in ['google_drive', 'onedrive', 'dropbox', 'internal']
-        && (!data.keys().hasAny(['storageUrl']) || (data.storageUrl is string && data.storageUrl.size() <= 500))
-        && (!data.keys().hasAny(['fileName']) || (data.fileName is string && data.fileName.size() <= 200))
-        && (!data.keys().hasAny(['mimeType']) || (data.mimeType is string && data.mimeType.size() <= 120))
-        && (!data.keys().hasAny(['fileSizeBytes']) || (data.fileSizeBytes is number && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 25000000))
-        && (!data.keys().hasAny(['uploadedByUid']) || (data.uploadedByUid is string && data.uploadedByUid.size() <= 128))
-        && (!data.keys().hasAny(['uploadedByName']) || (data.uploadedByName is string && data.uploadedByName.size() <= 120))
-        && (!data.keys().hasAny(['expiryDate']) || (data.expiryDate is string && data.expiryDate.size() <= 40))
-        && (!data.keys().hasAny(['verifiedByUid']) || (data.verifiedByUid is string && data.verifiedByUid.size() <= 128))
-        && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 1000))
-        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
+        && (!('storageUrl' in data) || (data.storageUrl is string && data.storageUrl.size() <= 500))
+        && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 200))
+        && (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 120))
+        && (!('fileSizeBytes' in data) || (data.fileSizeBytes is number && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 25000000))
+        && (!('uploadedByUid' in data) || (data.uploadedByUid is string && data.uploadedByUid.size() <= 128))
+        && (!('uploadedByName' in data) || (data.uploadedByName is string && data.uploadedByName.size() <= 120))
+        && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 40))
+        && (!('verifiedByUid' in data) || (data.verifiedByUid is string && data.verifiedByUid.size() <= 128))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && (!('memberUids' in data) || isBoundedStringList(data.memberUids, 30, 128))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -255,9 +255,9 @@ service cloud.firestore {
           'email_sent', 'call_logged', 'formation_updated', 'automation_run'
         ]
         && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 240
-        && (!data.keys().hasAny(['details']) || (data.details is string && data.details.size() <= 1000))
-        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
-        && (!data.keys().hasAny(['memberEmails']) || isBoundedStringList(data.memberEmails, 30, 160))
+        && (!('details' in data) || (data.details is string && data.details.size() <= 1000))
+        && (!('memberUids' in data) || isBoundedStringList(data.memberUids, 30, 128))
+        && (!('memberEmails' in data) || isBoundedStringList(data.memberEmails, 30, 160))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp;
     }
@@ -280,16 +280,16 @@ service cloud.firestore {
         && data.action in ['send_followup', 'push_alert', 'sync_accounting', 'provision_drive', 'assign_advisor']
         && data.channel in ['email', 'whatsapp', 'push', 'webhook']
         && data.delayHours is number && data.delayHours >= 0 && data.delayHours <= 720
-        && (!data.keys().hasAny(['templateText']) || (data.templateText is string && data.templateText.size() <= 1000))
-        && (!data.keys().hasAny(['targetStage']) || (data.targetStage is string && data.targetStage.size() <= 40))
-        && (!data.keys().hasAny(['sourceFilter']) || data.sourceFilter in ['all', 'google_ads', 'organic'])
-        && (!data.keys().hasAny(['targetAssigneeUid']) || (data.targetAssigneeUid is string && data.targetAssigneeUid.size() <= 128))
-        && (!data.keys().hasAny(['targetAssigneeName']) || (data.targetAssigneeName is string && data.targetAssigneeName.size() <= 120))
+        && (!('templateText' in data) || (data.templateText is string && data.templateText.size() <= 1000))
+        && (!('targetStage' in data) || (data.targetStage is string && data.targetStage.size() <= 40))
+        && (!('sourceFilter' in data) || data.sourceFilter in ['all', 'google_ads', 'organic'])
+        && (!('targetAssigneeUid' in data) || (data.targetAssigneeUid is string && data.targetAssigneeUid.size() <= 128))
+        && (!('targetAssigneeName' in data) || (data.targetAssigneeName is string && data.targetAssigneeName.size() <= 120))
         && data.enabled is bool
         && data.executionCount is number && data.executionCount >= 0 && data.executionCount <= 1000000
-        && (!data.keys().hasAny(['lastRunAt']) || (data.lastRunAt is string && data.lastRunAt.size() <= 40))
-        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
-        && (!data.keys().hasAny(['memberEmails']) || isBoundedStringList(data.memberEmails, 30, 160))
+        && (!('lastRunAt' in data) || (data.lastRunAt is string && data.lastRunAt.size() <= 40))
+        && (!('memberUids' in data) || isBoundedStringList(data.memberUids, 30, 128))
+        && (!('memberEmails' in data) || isBoundedStringList(data.memberEmails, 30, 160))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -314,9 +314,9 @@ service cloud.firestore {
         && data.status in ['scheduled', 'sent', 'completed', 'overdue']
         && data.automated is bool
         && isValidId(data.assignedToUid)
-        && (!data.keys().hasAny(['assignedToName']) || (data.assignedToName is string && data.assignedToName.size() <= 120))
-        && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 1000))
-        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
+        && (!('assignedToName' in data) || (data.assignedToName is string && data.assignedToName.size() <= 120))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && (!('memberUids' in data) || isBoundedStringList(data.memberUids, 30, 128))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -337,10 +337,10 @@ service cloud.firestore {
         && data.category in ['accounting', 'storage', 'webhook']
         && data.entityScope is string && data.entityScope.size() >= 2 && data.entityScope.size() <= 64
         && data.status in ['connected', 'disconnected', 'syncing', 'error']
-        && (!data.keys().hasAny(['endpointUrl']) || (data.endpointUrl is string && data.endpointUrl.size() <= 300))
-        && (!data.keys().hasAny(['lastSyncAt']) || (data.lastSyncAt is string && data.lastSyncAt.size() <= 40))
+        && (!('endpointUrl' in data) || (data.endpointUrl is string && data.endpointUrl.size() <= 300))
+        && (!('lastSyncAt' in data) || (data.lastSyncAt is string && data.lastSyncAt.size() <= 40))
         && data.recordsSynced is number && data.recordsSynced >= 0 && data.recordsSynced <= 10000000
-        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
+        && (!('memberUids' in data) || isBoundedStringList(data.memberUids, 30, 128))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -368,7 +368,7 @@ service cloud.firestore {
         && data.avgResponseHours is number && data.avgResponseHours >= 0 && data.avgResponseHours <= 1000
         && data.docsVerifiedCount is number && data.docsVerifiedCount >= 0 && data.docsVerifiedCount <= 100000
         && data.active is bool
-        && (!data.keys().hasAny(['memberUids']) || isBoundedStringList(data.memberUids, 30, 128))
+        && (!('memberUids' in data) || isBoundedStringList(data.memberUids, 30, 128))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -382,7 +382,7 @@ service cloud.firestore {
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && data.role in ['super_admin', 'entity_manager', 'sales_advisor', 'pro_officer', 'accountant', 'viewer']
         && data.department in ['Sales & Advisory', 'PRO & Government', 'Legal & Licensing', 'Accounting & Tax', 'Executive']
-        && (!data.keys().hasAny(['allowedEntityIds']) || isBoundedStringList(data.allowedEntityIds, 10, 64))
+        && (!('allowedEntityIds' in data) || isBoundedStringList(data.allowedEntityIds, 10, 64))
         && data.pushEnabled is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -398,8 +398,8 @@ service cloud.firestore {
         && data.department in ['Sales & Advisory', 'PRO & Government', 'Legal & Licensing', 'Accounting & Tax', 'Executive']
         && isBoundedStringList(data.allowedEntityIds, 10, 64)
         && data.status in ['invited', 'active', 'suspended']
-        && (!data.keys().hasAny(['userUid']) || (data.userUid is string && data.userUid.size() <= 128))
-        && (!data.keys().hasAny(['adminUids']) || isBoundedStringList(data.adminUids, 30, 128))
+        && (!('userUid' in data) || (data.userUid is string && data.userUid.size() <= 128))
+        && (!('adminUids' in data) || isBoundedStringList(data.adminUids, 30, 128))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;

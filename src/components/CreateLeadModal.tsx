@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp, X } from 'lucide-react';
-import { deleteDoc, doc, getDocFromServer, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDocFromServer, serverTimestamp, setDoc } from 'firebase/firestore';
 import { runMatchingAutomations } from '../lib/automationEngine';
 import { auth, db } from '../lib/firebase';
 import { logLeadActivity } from '../lib/leadActivity';
@@ -581,55 +581,7 @@ export const CreateLeadModal: React.FC<CreateLeadModalProps> = ({
         const tokenEmail = tokenRes?.claims?.email;
         const localFailures = diagnoseLeadRuleFailures(newLeadRecord, leadId, auth.currentUser?.uid);
 
-        let writeProbe = 'skip';
-        if (currentUid) {
-          const probeId = `probe_${Date.now()}`;
-          const basePayload = {
-            id: probeId,
-            entityId: newLeadRecord.entityId,
-            entityName: newLeadRecord.entityName,
-            companyName: newLeadRecord.companyName,
-            contactName: newLeadRecord.contactName,
-            email: newLeadRecord.email,
-            phone: newLeadRecord.phone,
-            stage: newLeadRecord.stage,
-            dealValueAed: newLeadRecord.dealValueAed,
-            jurisdiction: newLeadRecord.jurisdiction,
-            serviceType: newLeadRecord.serviceType,
-            sourceChannel: newLeadRecord.sourceChannel,
-            assignedToUid: newLeadRecord.assignedToUid,
-            assignedToName: newLeadRecord.assignedToName,
-            department: newLeadRecord.department,
-            priority: newLeadRecord.priority,
-            memberUids: newLeadRecord.memberUids,
-            memberEmails: newLeadRecord.memberEmails,
-            ownerId: currentUid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          };
-          try {
-            await setDoc(doc(db, 'leads', probeId), basePayload);
-            const optionalKeys = Object.keys(newLeadRecord).filter((k) => !(k in basePayload));
-            const badOptKeys: string[] = [];
-            for (const optKey of optionalKeys) {
-              try {
-                await updateDoc(doc(db, 'leads', probeId), {
-                  [optKey]: (newLeadRecord as unknown as Record<string, unknown>)[optKey],
-                  updatedAt: serverTimestamp(),
-                });
-              } catch {
-                badOptKeys.push(optKey);
-              }
-            }
-            writeProbe = badOptKeys.length ? `BaseOK|BadKeys=${badOptKeys.join(',')}` : 'BaseOK|AllKeysOKOnUpdate';
-          } catch (probeErr) {
-            writeProbe = `BaseFail(${probeErr instanceof Error ? probeErr.message : String(probeErr)})`;
-          } finally {
-            await deleteDoc(doc(db, 'leads', probeId)).catch(() => {});
-          }
-        }
-
-        diagDetail = ` | EntityDoc=${String(entExists)} | AdminDoc=${String(adminExists)} | Verified=${String(emailVerified)} | TokenEmail=${String(tokenEmail || 'none')} | UserRole=${userRole} | Probe=${writeProbe} | RuleDiag=${
+        diagDetail = ` | EntityDoc=${String(entExists)} | AdminDoc=${String(adminExists)} | Verified=${String(emailVerified)} | TokenEmail=${String(tokenEmail || 'none')} | UserRole=${userRole} | RuleDiag=${
           localFailures.length
             ? localFailures.join(',')
             : `ok(stage=${newLeadRecord.stage},svc=${newLeadRecord.serviceRequired},uid=${newLeadRecord.assignedToUid})`
