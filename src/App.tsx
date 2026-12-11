@@ -56,6 +56,7 @@ import {
   VisasRequiredOption,
   generateLeadCode,
   normalizeJurisdictionForForm,
+  sanitizeId,
 } from './types/crm';
 import { logLeadActivity } from './lib/leadActivity';
 
@@ -135,8 +136,64 @@ function WorkspaceApp() {
   }, []);
 
   const isBootAdmin = (user?.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+  const isSuperAdmin =
+    isBootAdmin ||
+    hasAdminRecord ||
+    userProfile?.role === 'super_admin' ||
+    (myAccessGrant?.role === 'super_admin' && myAccessGrant.status !== 'suspended');
 
-  // Attach real-time Firestore listeners once authenticated and seeded
+  // Step 1: Subscribe to caller's own identity profile, admin record, and personal grant
+  useEffect(() => {
+    if (!authReady || !user || seeding) return;
+    const uid = user.uid;
+    const userEmail = user.email || '';
+    const unsubs: Array<() => void> = [];
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'users', uid),
+        (snap) => {
+          if (snap.exists()) {
+            setUserProfile(snap.data() as UserPrivateProfile);
+          }
+        },
+        (err) => {
+          console.error('Firestore users GET error:', err);
+          setFirestoreWarning(`Unable to read your user profile (${err.message}).`);
+        }
+      ),
+      onSnapshot(
+        doc(db, 'admins', uid),
+        (snap) => {
+          setHasAdminRecord(snap.exists());
+        },
+        () => {
+          setHasAdminRecord(false);
+        }
+      )
+    );
+
+    if (userEmail) {
+      const grantId = `grant_${sanitizeId(userEmail.toLowerCase())}`;
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'access_grants', grantId),
+          (snap) => {
+            if (snap.exists()) {
+              setMyAccessGrant(snap.data() as AccessGrant);
+            }
+          },
+          () => {}
+        )
+      );
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [authReady, user, seeding]);
+
+  // Step 2: Attach real-time Firestore listeners once authenticated and role resolved
   useEffect(() => {
     if (!authReady || !user || seeding) return;
 
@@ -156,35 +213,7 @@ function WorkspaceApp() {
 
     const unsubs: Array<() => void> = [];
 
-    // 1. Own profile & admin grant lookup
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'users', uid),
-        (snap) => {
-          if (snap.exists()) {
-            setUserProfile(snap.data() as UserPrivateProfile);
-          }
-        },
-        (err) => {
-          console.error('Firestore users GET error:', err);
-          setFirestoreWarning(`Unable to read your user profile (${err.message}).`);
-        }
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'admins', uid),
-        (snap) => {
-          setHasAdminRecord(snap.exists());
-        },
-        () => {
-          setHasAdminRecord(false);
-        }
-      )
-    );
-
-    if (isBootAdmin) {
+    if (isSuperAdmin) {
       unsubs.push(
         onSnapshot(
           collection(db, 'entities'),
@@ -446,12 +475,10 @@ function WorkspaceApp() {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, user, seeding, isBootAdmin]);
+  }, [authReady, user, seeding, isSuperAdmin]);
 
   // Fallback for promoted Super Admins: allow direct doc(get) on known entities even before primary admin syncs
-  const isPromotedAdmin =
-    !isBootAdmin &&
-    (hasAdminRecord || userProfile?.role === 'super_admin' || myAccessGrant?.role === 'super_admin');
+  const isPromotedAdmin = !isBootAdmin && isSuperAdmin;
 
   useEffect(() => {
     if (!authReady || !user || seeding || !isPromotedAdmin) return;
@@ -479,9 +506,9 @@ function WorkspaceApp() {
     };
   }, [authReady, user, seeding, isPromotedAdmin]);
 
-  // Auto-sync workspace permissions whenever primary admin opens CRM or users/grants update
+  // Auto-sync workspace permissions whenever a Super Admin opens CRM or users/grants update
   const triggerWorkspaceSync = useCallback(async () => {
-    if (!user || !user.email || !isBootAdmin) return;
+    if (!user || !user.email || !isSuperAdmin) return;
     try {
       const res = await syncWorkspaceAccessPermissionsDetailed(user.uid, user.email);
       if (res.failedDocs > 0) {
@@ -492,10 +519,10 @@ function WorkspaceApp() {
     } catch (err) {
       console.error('Workspace access sync warning:', err);
     }
-  }, [user, isBootAdmin]);
+  }, [user, isSuperAdmin]);
 
   const adminSyncSignature = useMemo(() => {
-    if (!isBootAdmin || entities.length === 0) return '';
+    if (!isSuperAdmin || entities.length === 0) return '';
     const uSig = usersList
       .map((u) => `${u.uid}:${u.role}:${(u.allowedEntityIds || []).join(',')}`)
       .sort()
@@ -505,7 +532,7 @@ function WorkspaceApp() {
       .sort()
       .join(';');
     return `${entities.length}|${leads.length}|${uSig}|${gSig}`;
-  }, [isBootAdmin, entities.length, leads.length, usersList, accessGrants]);
+  }, [isSuperAdmin, entities.length, leads.length, usersList, accessGrants]);
 
   useEffect(() => {
     if (!authReady || !user || seeding || !adminSyncSignature) return;
@@ -518,12 +545,12 @@ function WorkspaceApp() {
   }, [authReady, user, seeding, adminSyncSignature, triggerWorkspaceSync]);
 
   const effectiveRole: UserRole = useMemo(() => {
-    if (isBootAdmin || hasAdminRecord) return 'super_admin';
+    if (isSuperAdmin) return 'super_admin';
     if (userProfile?.role && userProfile.role !== 'viewer') return userProfile.role;
     if (myAccessGrant && myAccessGrant.status !== 'suspended') return myAccessGrant.role;
     if (user && entities.some((e) => e.ownerId === user.uid)) return 'entity_manager';
     return userProfile?.role || 'viewer';
-  }, [isBootAdmin, hasAdminRecord, userProfile, myAccessGrant, user, entities]);
+  }, [isSuperAdmin, userProfile, myAccessGrant, user, entities]);
 
   const allowedEntityIds: string[] = useMemo(() => {
     if (effectiveRole === 'super_admin') return ['all'];
@@ -839,11 +866,11 @@ function WorkspaceApp() {
           </div>
         )}
 
-        {!isBootAdmin && leadsListenerSettled && scopedEntities.length > 0 && scopedLeads.length === 0 && !firestoreWarning && (
+        {!isSuperAdmin && leadsListenerSettled && scopedEntities.length > 0 && scopedLeads.length === 0 && !firestoreWarning && (
           <div className="px-6 py-2 bg-sky-500/10 border-b border-sky-500/30 text-sky-800 dark:text-sky-300 text-xs flex items-center gap-2">
             <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
             <span>
-              Websites loaded for <span className="font-mono font-semibold">{user.email}</span>, and 0 leads are currently synced to your account. Ask <span className="font-mono">{BOOTSTRAPPED_ADMIN_EMAIL}</span> to open <strong>Team &amp; Roles</strong> and click <strong>Sync Firebase Permissions</strong> to share all existing leads.
+              Websites loaded for <span className="font-mono font-semibold">{user.email}</span>, and 0 leads are currently synced to your account. Ask a Super Admin to open <strong>Team &amp; Roles</strong> and click <strong>Sync Firebase Permissions</strong> to share all existing leads.
             </span>
           </div>
         )}
@@ -854,7 +881,7 @@ function WorkspaceApp() {
               <div className="h-24 rounded-xl bg-slate-200 dark:bg-slate-800/60 animate-pulse" />
               <div className="h-64 rounded-xl bg-slate-200 dark:bg-slate-800/60 animate-pulse" />
             </div>
-          ) : !isBootAdmin && scopedEntities.length === 0 ? (
+          ) : !isSuperAdmin && scopedEntities.length === 0 ? (
             <div className="max-w-xl mx-auto mt-10 rounded-xl border border-amber-500/40 bg-white dark:bg-[#111827] p-6 space-y-3">
               <div className="flex items-center gap-2.5 text-amber-600 dark:text-amber-400">
                 <ShieldAlert className="w-5 h-5 shrink-0" />
@@ -865,8 +892,7 @@ function WorkspaceApp() {
                 <span className="font-semibold">{ROLE_LABELS[effectiveRole]}</span>). No websites or leads are synced to your account yet.
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Ask the primary admin (<span className="font-mono">{BOOTSTRAPPED_ADMIN_EMAIL}</span>) to open{' '}
-                <strong>Team &amp; Roles</strong> and assign your website access (or click{' '}
+                Ask a Super Admin to open <strong>Team &amp; Roles</strong> and assign your website access (or click{' '}
                 <strong>Sync Firebase Permissions</strong>). Data will appear here immediately once synced.
               </p>
             </div>
@@ -948,7 +974,7 @@ function WorkspaceApp() {
                   currentUserName={user.displayName || userProfile?.displayName || ''}
                   effectiveRole={effectiveRole}
                   allowedEntityIds={allowedEntityIds}
-                  canManageTeamRoles={permissions.manageTeamRoles && isBootAdmin}
+                  canManageTeamRoles={permissions.manageTeamRoles && isSuperAdmin}
                   isBootstrappedAdmin={isBootAdmin}
                   usersList={usersList}
                   accessGrants={accessGrants}

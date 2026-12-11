@@ -866,14 +866,15 @@ export async function syncWorkspaceAccessPermissionsDetailed(
   const globalUidArr = uniqueStrings(Array.from(globalUids), 30);
   const globalEmailArr = uniqueStrings(Array.from(globalEmails), 30);
 
-  const superAdminEmailSet = new Set<string>([adminEmail.toLowerCase()]);
+  const superAdminEmailSet = new Set<string>([BOOTSTRAPPED_ADMIN_EMAIL, adminEmail.toLowerCase()]);
   for (const aUid of adminUidSet) {
     const u = usersByUid.get(aUid);
     if (u?.email) superAdminEmailSet.add(u.email.toLowerCase());
   }
   for (const u of usersByUid.values()) {
-    if (u.role === 'super_admin' && u.email) {
-      superAdminEmailSet.add(u.email.toLowerCase());
+    if (u.role === 'super_admin' || u.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL) {
+      if (u.email) superAdminEmailSet.add(u.email.toLowerCase());
+      adminUidSet.add(u.uid);
     }
   }
   for (const g of grants) {
@@ -1090,6 +1091,12 @@ export async function saveUserAccessGrant(params: {
       : 'invited';
 
   const existingGrant = await getDoc(doc(db, 'access_grants', grantId));
+  const existingAdminUids =
+    existingGrant.exists() && Array.isArray(existingGrant.data().adminUids)
+      ? (existingGrant.data().adminUids as string[])
+      : [];
+  const nextAdminUids = uniqueStrings([...existingAdminUids, params.adminUid], 30);
+
   await setDoc(
     doc(db, 'access_grants', grantId),
     {
@@ -1101,7 +1108,7 @@ export async function saveUserAccessGrant(params: {
       allowedEntityIds: normalizedEntities,
       status: grantStatus,
       ...(resolvedUid ? { userUid: resolvedUid } : {}),
-      adminUids: [params.adminUid],
+      adminUids: nextAdminUids,
       ownerId: existingGrant.exists() ? existingGrant.data().ownerId : params.adminUid,
       createdAt: existingGrant.exists() ? existingGrant.data().createdAt : serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1133,7 +1140,7 @@ export async function saveUserAccessGrant(params: {
         grantedBy: params.adminUid,
         createdAt: serverTimestamp(),
       });
-    } else if (resolvedUid !== params.adminUid) {
+    } else if (resolvedUid !== params.adminUid && cleanEmail !== BOOTSTRAPPED_ADMIN_EMAIL) {
       const existingAdm = await getDoc(adminRef);
       if (existingAdm.exists()) {
         await deleteDoc(adminRef);

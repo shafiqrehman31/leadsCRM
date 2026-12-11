@@ -7,6 +7,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { BOOTSTRAPPED_ADMIN_EMAIL } from '../lib/firebase';
 import {
   saveUserAccessGrant,
   syncWorkspaceAccessPermissionsDetailed,
@@ -252,7 +253,7 @@ export const TeamRBACView: React.FC<TeamRBACViewProps> = ({
           </p>
         </div>
 
-        {canManageTeamRoles ? (
+        {canManageTeamRoles && (
           <button
             type="button"
             disabled={syncing}
@@ -262,11 +263,7 @@ export const TeamRBACView: React.FC<TeamRBACViewProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
             <span>{syncing ? 'Syncing...' : 'Sync Firebase Permissions'}</span>
           </button>
-        ) : effectiveRole === 'super_admin' && !isBootstrappedAdmin ? (
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            Role grants &amp; user sync are managed by primary admin.
-          </span>
-        ) : null}
+        )}
       </div>
 
       {feedback && (
@@ -384,15 +381,15 @@ export const TeamRBACView: React.FC<TeamRBACViewProps> = ({
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-slate-500" />
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-              {isBootstrappedAdmin ? 'Registered Users & Access Grants' : 'Team Directory & Advisors'}
+              {canManageTeamRoles ? 'Registered Users & Access Grants' : 'Team Directory & Advisors'}
             </h3>
           </div>
           <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            {isBootstrappedAdmin ? combinedDirectory.length : teamMembers.length} members
+            {canManageTeamRoles ? combinedDirectory.length : teamMembers.length} members
           </span>
         </div>
 
-        {isBootstrappedAdmin ? (
+        {canManageTeamRoles ? (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -414,6 +411,8 @@ export const TeamRBACView: React.FC<TeamRBACViewProps> = ({
                 ) : (
                   combinedDirectory.map((row) => {
                     const isSelf = row.email.toLowerCase() === currentUserEmail.toLowerCase();
+                    const isRootOwner = row.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+                    const rowProtected = isSelf || (isRootOwner && !isBootstrappedAdmin);
                     const websiteLabel =
                       row.allowedEntityIds.includes('all')
                         ? 'All 3 Websites'
@@ -455,7 +454,7 @@ export const TeamRBACView: React.FC<TeamRBACViewProps> = ({
                           </span>
                         </td>
                         <td className="py-3 px-4">
-                          {canManageTeamRoles && !isSelf ? (
+                          {canManageTeamRoles && !rowProtected ? (
                             <select
                               value={row.role}
                               disabled={syncing}
@@ -481,7 +480,7 @@ export const TeamRBACView: React.FC<TeamRBACViewProps> = ({
                           )}
                         </td>
                         <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
-                          {canManageTeamRoles && !isSelf ? (
+                          {canManageTeamRoles && !rowProtected ? (
                             <select
                               value={
                                 row.allowedEntityIds.includes('all')
@@ -517,8 +516,10 @@ export const TeamRBACView: React.FC<TeamRBACViewProps> = ({
                         </td>
                         {canManageTeamRoles && (
                           <td className="py-3 px-4 text-right whitespace-nowrap">
-                            {isSelf ? (
-                              <span className="text-[11px] text-slate-400">Primary Admin</span>
+                            {rowProtected ? (
+                              <span className="text-[11px] text-slate-400">
+                                {isRootOwner ? 'Primary Admin' : 'Current User'}
+                              </span>
                             ) : row.status === 'unassigned' || row.status === 'suspended' ? (
                               <button
                                 type="button"

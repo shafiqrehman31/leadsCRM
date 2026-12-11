@@ -118,6 +118,39 @@ function parseLeadReference(lead: Lead, entities: BusinessEntity[]): {
   };
 }
 
+function getLeadSortTimeMs(lead: Lead): number {
+  const parseTs = (val: unknown): number => {
+    if (!val) return 0;
+    if (typeof val === 'object' && val !== null) {
+      const maybe = val as { toMillis?: () => number; seconds?: number };
+      if (typeof maybe.toMillis === 'function') {
+        const ms = maybe.toMillis();
+        if (Number.isFinite(ms)) return ms;
+      }
+      if (typeof maybe.seconds === 'number' && Number.isFinite(maybe.seconds)) {
+        return maybe.seconds * 1000;
+      }
+    }
+    if (typeof val === 'string') {
+      const parsed = Date.parse(val);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return 0;
+  };
+
+  const created = parseTs(lead.createdAt);
+  if (created > 0) return created;
+  const updated = parseTs(lead.updatedAt);
+  if (updated > 0) return updated;
+
+  const idMatch = lead.id.match(/(\d{12,14})/);
+  if (idMatch?.[1]) {
+    const num = Number(idMatch[1]);
+    if (Number.isFinite(num)) return num;
+  }
+  return 0;
+}
+
 export const PipelineView: React.FC<PipelineViewProps> = ({
   entities,
   leads,
@@ -190,7 +223,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
 
   const filteredLeads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return entityFilteredLeads.filter((l) => {
+    const matched = entityFilteredLeads.filter((l) => {
       const kind = classifyLeadSource(l.sourceChannel);
       if (sourceFilter !== 'all' && kind !== sourceFilter) return false;
       if (!q) return true;
@@ -205,6 +238,11 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
         (l.serviceRequired || '').toLowerCase().includes(q) ||
         (l.notes || '').toLowerCase().includes(q)
       );
+    });
+    return [...matched].sort((a, b) => {
+      const diff = getLeadSortTimeMs(b) - getLeadSortTimeMs(a);
+      if (diff !== 0) return diff;
+      return b.id.localeCompare(a.id);
     });
   }, [entityFilteredLeads, sourceFilter, searchQuery]);
 
