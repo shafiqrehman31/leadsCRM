@@ -15,6 +15,7 @@
         "monthlyTargetAed": { "type": "number" },
         "memberUids": { "type": "array", "description": "Authorized user UIDs with access to this entity" },
         "memberEmails": { "type": "array", "description": "Authorized user emails with access to this entity" },
+        "superAdminEmails": { "type": "array", "description": "Super Admin emails notified when pipeline stages change" },
         "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

@@ -32,6 +32,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   canExport,
 }) => {
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const filteredLeads = useMemo(
     () => (selectedEntityId === 'all' ? leads : leads.filter((l) => l.entityId === selectedEntityId)),
@@ -115,6 +116,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const handleExportCsv = async () => {
     if (!canExport) return;
     setExporting(true);
+    setExportError(null);
     try {
       const headers = await getAuthBearerHeader();
       const response = await fetch('/api/reports/export', {
@@ -126,30 +128,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         body: JSON.stringify({ rows: filteredLeads }),
       });
 
-      let csvText = '';
-      if (response.ok) {
-        csvText = await response.text();
-      } else {
-        const cols = ['Website', 'Company', 'Contact', 'Phone', 'Source_Reference', 'Stage', 'Value_AED'];
-        const lines = [
-          cols.join(','),
-          ...filteredLeads.map((l) =>
-            [
-              l.entityName,
-              l.companyName,
-              l.contactName,
-              l.phone,
-              l.sourceChannel,
-              normalizeLeadStage(l.stage),
-              l.dealValueAed,
-            ]
-              .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
-              .join(',')
-          ),
-        ];
-        csvText = lines.join('\n');
+      if (!response.ok) {
+        const errPayload = (await response.json().catch(() => ({}))) as { error?: string };
+        setExportError(errPayload.error || `CSV export failed (${response.status}).`);
+        return;
       }
 
+      const csvText = await response.text();
       const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -159,6 +144,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Unable to export CSV report.');
     } finally {
       setExporting(false);
     }
@@ -196,8 +183,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ))}
         </div>
 
-        {canExport && (
-          <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          {canExport && (
             <button
               type="button"
               onClick={handleExportCsv}
@@ -207,17 +194,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
               <span>{exporting ? 'Exporting...' : 'Export CSV'}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Print</span>
-            </button>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Print</span>
+          </button>
+        </div>
       </div>
+
+      {exportError && (
+        <div className="p-3 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs font-medium text-rose-700 dark:text-rose-300">
+          {exportError}
+        </div>
+      )}
 
       {/* 4 Clean KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">

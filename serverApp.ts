@@ -11,11 +11,13 @@ dotenv.config();
 
 const require = createRequire(import.meta.url);
 
+const BOOTSTRAPPED_ADMIN_EMAIL = 'shafiq.rehman31@gmail.com';
 let runtimeWebhookSecret: string | null = process.env.CRM_WEBHOOK_SECRET || null;
 
 interface FirebaseConfig {
   apiKey: string;
   projectId: string;
+  firestoreDatabaseId?: string;
 }
 
 let cachedFirebaseConfig: FirebaseConfig | null | undefined;
@@ -88,6 +90,79 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedUser | nu
 
 interface AuthenticatedRequest extends Request {
   authUser?: VerifiedUser;
+  authToken?: string;
+}
+
+function sanitizeDocId(value: string): string {
+  return (
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 96) || 'item'
+  );
+}
+
+function getFirestoreDocUrl(docPath: string): string | null {
+  const cfg = loadFirebaseConfig();
+  if (!cfg?.projectId) return null;
+  const dbId = cfg.firestoreDatabaseId || '(default)';
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(dbId)}/documents/${docPath}`;
+}
+
+interface FirestoreDocResponse {
+  fields?: Record<
+    string,
+    {
+      stringValue?: string;
+      arrayValue?: { values?: Array<{ stringValue?: string }> };
+    }
+  >;
+}
+
+async function fetchFirestoreDoc(docPath: string, idToken: string): Promise<FirestoreDocResponse | null> {
+  const url = getFirestoreDocUrl(docPath);
+  if (!url || !idToken) return null;
+  try {
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!resp.ok) return null;
+    return (await resp.json()) as FirestoreDocResponse;
+  } catch {
+    return null;
+  }
+}
+
+async function isVerifiedSuperAdmin(token: string, user: VerifiedUser): Promise<boolean> {
+  if (user.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL) return true;
+  if (!token) return false;
+
+  const [adminDoc, userDoc, grantDoc] = await Promise.all([
+    fetchFirestoreDoc(`admins/${encodeURIComponent(user.uid)}`, token),
+    fetchFirestoreDoc(`users/${encodeURIComponent(user.uid)}`, token),
+    fetchFirestoreDoc(`access_grants/${encodeURIComponent(`grant_${sanitizeDocId(user.email)}`)}`, token),
+  ]);
+
+  if (adminDoc?.fields) return true;
+  if (userDoc?.fields?.role?.stringValue === 'super_admin') return true;
+  if (
+    grantDoc?.fields?.role?.stringValue === 'super_admin' &&
+    grantDoc?.fields?.status?.stringValue !== 'suspended'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function fetchEntitySuperAdminEmails(token: string, entityId: string): Promise<string[]> {
+  if (!entityId || !/^[a-zA-Z0-9_-]{2,64}$/.test(entityId)) return [];
+  const entityDoc = await fetchFirestoreDoc(`entities/${encodeURIComponent(entityId)}`, token);
+  const rawValues = entityDoc?.fields?.superAdminEmails?.arrayValue?.values;
+  if (!Array.isArray(rawValues)) return [];
+  return rawValues
+    .map((v) => sanitizeText(v?.stringValue, 160).toLowerCase())
+    .filter((em) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em));
 }
 
 async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -103,6 +178,7 @@ async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextF
     return;
   }
   req.authUser = user;
+  req.authToken = token;
   next();
 }
 
@@ -311,17 +387,28 @@ function mapServiceRequired(raw: string): string | undefined {
   return undefined;
 }
 
+function unwrapContactPayload(rawBody: Record<string, unknown>): Record<string, unknown> {
+  const nestedCandidates = [rawBody.formData, rawBody.data, rawBody.fields, rawBody.submission, rawBody.payload];
+  for (const candidate of nestedCandidates) {
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      return { ...(candidate as Record<string, unknown>), ...rawBody };
+    }
+  }
+  return rawBody;
+}
+
 function parseGoogleAdsOrStandardLead(
-  body: Record<string, unknown>,
+  rawBody: Record<string, unknown>,
   entitySlug: string,
   headerReferer?: string
 ): QueuedLeadItem['normalizedLead'] | null {
+  const body = unwrapContactPayload(rawBody);
   const columns = Array.isArray(body.user_column_data)
     ? (body.user_column_data as Array<Record<string, unknown>>)
     : null;
 
-  const firstName = sanitizeText(body.firstName || body.first_name, 60);
-  const lastName = sanitizeText(body.lastName || body.last_name, 60);
+  const firstName = sanitizeText(body.firstName || body.first_name || body.fname, 60);
+  const lastName = sanitizeText(body.lastName || body.last_name || body.lname, 60);
   const combinedFirstLast = [firstName, lastName].filter(Boolean).join(' ').trim();
 
   let companyName = sanitizeText(
@@ -331,6 +418,7 @@ function parseGoogleAdsOrStandardLead(
       body.company_name ||
       body.business_name ||
       body.organization ||
+      body['your-company'] ||
       body.businessActivity ||
       body.activity,
     140
@@ -338,17 +426,27 @@ function parseGoogleAdsOrStandardLead(
   let contactName = sanitizeText(
     body.contactName ||
       body['Client Name'] ||
+      body.clientName ||
+      body.customerName ||
+      body.senderName ||
       body.name ||
       body.fullName ||
       body.full_name ||
+      body['your-name'] ||
+      body.user_name ||
       combinedFirstLast,
     120
   );
   let email = sanitizeText(
     body.email ||
       body['Client Email'] ||
+      body.clientEmail ||
+      body.senderEmail ||
+      body.workEmail ||
       body.email_address ||
       body.work_email ||
+      body['your-email'] ||
+      body.user_email ||
       body.replyTo ||
       body.replyto,
     160
@@ -357,10 +455,17 @@ function parseGoogleAdsOrStandardLead(
   const rawPhone = sanitizeText(
     body.phone ||
       body['Phone / WhatsApp'] ||
+      body.phoneNumber ||
+      body.contactNumber ||
+      body.mobileNumber ||
+      body.telephone ||
       body.phone_number ||
       body.mobile ||
       body.whatsapp ||
       body.whatsappNumber ||
+      body.whatsapp_number ||
+      body['your-phone'] ||
+      body['your-tel'] ||
       body.tel,
     40
   );
@@ -459,12 +564,13 @@ function parseGoogleAdsOrStandardLead(
     ? `Google Ads · ${pageRef}`.slice(0, 80)
     : `Organic · ${pageRef}`.slice(0, 80);
 
-  const formLabel = sanitizeText(body.formLabel || body.formName || body.setupLabel, 80);
+  const formLabel = sanitizeText(body.formLabel || body.formName || body.setupLabel || body.subject || body['your-subject'], 80);
   const refCode = sanitizeText(body.trackingCode || body.leadRef || body.inquiryId || body['Lead ID'], 40);
   const packageName = sanitizeText(body.packageName || body.setupLabel, 100);
   const businessActivity = sanitizeText(body.businessActivity || body.activity, 100);
-  const serviceInterest = sanitizeText(body.serviceInterest, 120);
+  const serviceInterest = sanitizeText(body.serviceInterest || body.inquiryType || body.topic || body.subject || body['your-subject'], 120);
   const visaCount = body.visaCount !== undefined ? sanitizeText(String(body.visaCount), 16) : '';
+  const countryInfo = sanitizeText(body.country || body.countryOfResidence || body.nationality, 80);
 
   const attributionParts: string[] = [
     isGoogleAds ? 'Channel: Google Ads' : 'Channel: Organic Website Form',
@@ -476,22 +582,34 @@ function parseGoogleAdsOrStandardLead(
   if (packageName) attributionParts.push(`Package: ${packageName}`);
   if (businessActivity) attributionParts.push(`Activity: ${businessActivity}`);
   if (visaCount) attributionParts.push(`Visas: ${visaCount}`);
+  if (countryInfo) attributionParts.push(`Country: ${countryInfo}`);
   if (referrer) attributionParts.push(`Referrer: ${referrer}`);
   if (utmSource) attributionParts.push(`utm_source=${utmSource}`);
   if (utmMedium) attributionParts.push(`utm_medium=${utmMedium}`);
   if (utmCampaign) attributionParts.push(`campaign=${utmCampaign}`);
   if (gclid) attributionParts.push(`gclid=${gclid}`);
 
-  const baseNotes = sanitizeText(body.notes || body.message || body.comments || body.inquiry || body.text, 1200);
+  const baseNotes = sanitizeText(
+    body.notes ||
+      body.message ||
+      body['your-message'] ||
+      body.comments ||
+      body.inquiry ||
+      body.enquiry ||
+      body.details ||
+      body.description ||
+      body.text,
+    1200
+  );
   const combinedNotes = [baseNotes, attributionParts.join(' | ')]
     .filter(Boolean)
     .join('\n')
     .slice(0, 2000);
 
-  const rawJurisdiction = sanitizeText(body.jurisdiction || body.zone || body.authority, 80);
+  const rawJurisdiction = sanitizeText(body.jurisdiction || body.zone || body.authority || body.emirate, 80);
   const jurisdiction = rawJurisdiction.length >= 2 ? rawJurisdiction : 'Dubai Mainland';
   const rawServiceType = sanitizeText(
-    body.serviceType || body.serviceInterest || body.setupLabel || body.service || body.packageName || body.activity || body.formLabel,
+    body.serviceType || body.serviceInterest || body.setupLabel || body.service || body.packageName || body.activity || body.subject || body['your-subject'] || body.formLabel,
     120
   );
   const serviceType = rawServiceType.length >= 2 ? rawServiceType : 'Company Formation';
@@ -873,26 +991,22 @@ export function createApiApp() {
     });
   });
 
-  app.post('/api/communications/email', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const to = sanitizeText(body.to, 160);
-    const subject = sanitizeText(body.subject, 240);
-    const messageText = sanitizeText(body.body, 8000);
-    const senderBrand = sanitizeText(body.fromBrand, 80) || 'Simply Biz';
-    const replyTo = sanitizeText(body.replyTo || req.authUser?.email, 160);
-
-    if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
-      res.status(400).json({ error: 'Please provide a valid recipient email address.' });
-      return;
-    }
-    if (!subject || !messageText) {
-      res.status(400).json({ error: 'Email subject and message body are required.' });
-      return;
-    }
-
-    const identity = resolveBrandEmailIdentity(senderBrand);
-    const mailtoUrl = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(messageText)}`;
-
+  async function sendServerEmail(params: {
+    to: string[];
+    subject: string;
+    text: string;
+    fromBrand?: string;
+    replyTo?: string;
+  }): Promise<{
+    sent: boolean;
+    configured: boolean;
+    provider: 'resend' | 'smtp' | 'none';
+    from: string;
+    messageId?: string;
+    error?: string;
+    statusCode?: number;
+  }> {
+    const identity = resolveBrandEmailIdentity(params.fromBrand);
     const resendKey = (process.env.RESEND_API_KEY || '').trim();
     if (resendKey) {
       try {
@@ -904,40 +1018,39 @@ export function createApiApp() {
           },
           body: JSON.stringify({
             from: identity.formattedFrom,
-            to: [to],
-            subject,
-            text: messageText,
-            ...(replyTo ? { reply_to: replyTo } : {}),
+            to: params.to,
+            subject: params.subject,
+            text: params.text,
+            ...(params.replyTo ? { reply_to: params.replyTo } : {}),
           }),
         });
         const data = (await resp.json().catch(() => ({}))) as { id?: string; message?: string };
         if (!resp.ok) {
-          res.status(502).json({
+          return {
             sent: false,
             configured: true,
             provider: 'resend',
+            from: identity.formattedFrom,
             error: data.message || `Resend delivery failed (${resp.status}).`,
-            mailtoUrl,
-          });
-          return;
+            statusCode: 502,
+          };
         }
-        res.json({
+        return {
           sent: true,
           configured: true,
           provider: 'resend',
-          messageId: data.id || `res_${crypto.randomBytes(4).toString('hex')}`,
           from: identity.formattedFrom,
-        });
-        return;
+          messageId: data.id || `res_${crypto.randomBytes(4).toString('hex')}`,
+        };
       } catch (err) {
-        res.status(502).json({
+        return {
           sent: false,
           configured: true,
           provider: 'resend',
+          from: identity.formattedFrom,
           error: err instanceof Error ? err.message : 'Resend request error.',
-          mailtoUrl,
-        });
-        return;
+          statusCode: 502,
+        };
       }
     }
 
@@ -959,41 +1072,198 @@ export function createApiApp() {
           },
         });
         const fromAddress = (process.env.SIMPLY_BIZ_FROM_EMAIL || '').trim() || smtpUser;
+        const formattedFrom = fromAddress.includes('<') ? fromAddress : `${identity.fromName} <${fromAddress}>`;
         const info = await transporter.sendMail({
-          from: fromAddress.includes('<') ? fromAddress : `${identity.fromName} <${fromAddress}>`,
-          to,
-          subject,
-          text: messageText,
-          replyTo: replyTo || undefined,
+          from: formattedFrom,
+          to: params.to.join(', '),
+          subject: params.subject,
+          text: params.text,
+          replyTo: params.replyTo || undefined,
         });
-        res.json({
+        return {
           sent: true,
           configured: true,
           provider: 'smtp',
+          from: formattedFrom,
           messageId: info.messageId,
-          from: `${identity.fromName} <${fromAddress}>`,
-        });
-        return;
+        };
       } catch (err) {
-        res.status(502).json({
+        return {
           sent: false,
           configured: true,
           provider: 'smtp',
+          from: identity.formattedFrom,
           error: err instanceof Error ? err.message : 'SMTP delivery failed.',
-          mailtoUrl,
-        });
-        return;
+          statusCode: 502,
+        };
       }
     }
 
-    res.json({
+    return {
       sent: false,
       configured: false,
       provider: 'none',
       from: identity.formattedFrom,
-      mailtoUrl,
-      message:
-        'Direct server email is not configured yet. Add RESEND_API_KEY (or SMTP_HOST, SMTP_USER, SMTP_PASS) and SIMPLY_BIZ_FROM_EMAIL in Vercel Environment Variables, or click "Open in Mail App" to send and log immediately.',
+    };
+  }
+
+  app.post('/api/communications/email', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const to = sanitizeText(body.to, 160);
+    const subject = sanitizeText(body.subject, 240);
+    const messageText = sanitizeText(body.body, 8000);
+    const senderBrand = sanitizeText(body.fromBrand, 80) || 'Simply Biz';
+    const replyTo = sanitizeText(body.replyTo || req.authUser?.email, 160);
+
+    if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+      res.status(400).json({ error: 'Please provide a valid recipient email address.' });
+      return;
+    }
+    if (!subject || !messageText) {
+      res.status(400).json({ error: 'Email subject and message body are required.' });
+      return;
+    }
+
+    const mailtoUrl = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(messageText)}`;
+    const result = await sendServerEmail({
+      to: [to],
+      subject,
+      text: messageText,
+      fromBrand: senderBrand,
+      replyTo,
+    });
+
+    if (!result.configured) {
+      res.json({
+        sent: false,
+        configured: false,
+        provider: 'none',
+        from: result.from,
+        mailtoUrl,
+        message:
+          'Direct server email is not configured yet. Add RESEND_API_KEY (or SMTP_HOST, SMTP_USER, SMTP_PASS) and SIMPLY_BIZ_FROM_EMAIL in Vercel Environment Variables, or click "Open in Mail App" to send and log immediately.',
+      });
+      return;
+    }
+
+    if (!result.sent) {
+      res.status(result.statusCode || 502).json({
+        sent: false,
+        configured: true,
+        provider: result.provider,
+        error: result.error || 'Email delivery failed.',
+        mailtoUrl,
+      });
+      return;
+    }
+
+    res.json({
+      sent: true,
+      configured: true,
+      provider: result.provider,
+      messageId: result.messageId,
+      from: result.from,
+    });
+  });
+
+  app.post('/api/notifications/stage-change', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const entityId = sanitizeText(body.entityId, 64);
+    const entityName = sanitizeText(body.entityName, 120) || 'Emirates CRM';
+    const leadCode = sanitizeText(body.leadCode || body.leadId, 64) || 'LEAD';
+    const companyName = sanitizeText(body.companyName, 140);
+    const contactName = sanitizeText(body.contactName, 120);
+    const contactEmail = sanitizeText(body.contactEmail, 160);
+    const contactPhone = sanitizeText(body.contactPhone, 40);
+    const fromStage = sanitizeText(body.fromStage, 80) || 'Previous Stage';
+    const toStage = sanitizeText(body.toStage, 80);
+    const dealValueNum = Number(body.dealValueAed);
+    const dealValueAed = Number.isFinite(dealValueNum) && dealValueNum >= 0 ? dealValueNum : 0;
+    const changedByName = sanitizeText(body.changedByName, 120) || req.authUser?.email || 'Team Member';
+    const changedByEmail = sanitizeText(req.authUser?.email || body.changedByEmail, 160);
+
+    if (!companyName || !toStage) {
+      res.status(400).json({ error: 'Company name and destination pipeline stage are required.' });
+      return;
+    }
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const recipientSet = new Set<string>([BOOTSTRAPPED_ADMIN_EMAIL]);
+
+    const envExtra = (process.env.SUPER_ADMIN_ALERT_EMAILS || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => emailRegex.test(s));
+    for (const em of envExtra) recipientSet.add(em);
+
+    if (entityId && req.authToken) {
+      const firestoreAdmins = await fetchEntitySuperAdminEmails(req.authToken, entityId);
+      for (const em of firestoreAdmins) recipientSet.add(em);
+    }
+
+    if (Array.isArray(body.superAdminEmails)) {
+      for (const raw of body.superAdminEmails.slice(0, 20)) {
+        const clean = sanitizeText(raw, 160).toLowerCase();
+        if (emailRegex.test(clean)) recipientSet.add(clean);
+      }
+    }
+
+    const recipients = Array.from(recipientSet);
+    const subject = `[Pipeline Stage Changed] ${leadCode} · ${companyName}: ${fromStage} -> ${toStage}`;
+    const text = [
+      'Emirates Unified CRM — Pipeline Status Alert',
+      '',
+      `Lead ID: ${leadCode}`,
+      `Website / Entity: ${entityName}`,
+      `Company: ${companyName}`,
+      contactName ? `Contact: ${contactName}` : '',
+      contactPhone ? `Phone / WhatsApp: ${contactPhone}` : '',
+      contactEmail ? `Client Email: ${contactEmail}` : '',
+      `Stage Change: ${fromStage}  -->  ${toStage}`,
+      `Deal Value: AED ${dealValueAed.toLocaleString('en-US')}`,
+      `Changed By: ${changedByName}${changedByEmail ? ` (${changedByEmail})` : ''}`,
+      `Updated At (UTC): ${new Date().toISOString()}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const result = await sendServerEmail({
+      to: recipients,
+      subject,
+      text,
+      fromBrand: entityName,
+      replyTo: changedByEmail || undefined,
+    });
+
+    if (!result.configured) {
+      res.json({
+        sent: false,
+        configured: false,
+        recipients,
+        provider: 'none',
+        message:
+          'Stage updated in CRM, but no server email provider is configured (add RESEND_API_KEY or SMTP_HOST/SMTP_USER/SMTP_PASS in Environment Variables to deliver Super Admin alert emails).',
+      });
+      return;
+    }
+
+    if (!result.sent) {
+      res.status(result.statusCode || 502).json({
+        sent: false,
+        configured: true,
+        recipients,
+        provider: result.provider,
+        error: result.error || 'Failed to send Super Admin notification email.',
+      });
+      return;
+    }
+
+    res.json({
+      sent: true,
+      configured: true,
+      recipients,
+      provider: result.provider,
+      messageId: result.messageId,
     });
   });
 
@@ -1131,7 +1401,18 @@ export function createApiApp() {
     });
   });
 
-  app.post('/api/reports/export', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/reports/export', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const allowed =
+      req.authUser && req.authToken
+        ? await isVerifiedSuperAdmin(req.authToken, req.authUser)
+        : false;
+    if (!allowed) {
+      res.status(403).json({
+        error: 'CSV export is restricted to Super Admins only.',
+      });
+      return;
+    }
+
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const rows = Array.isArray(body.rows) ? body.rows.slice(0, 500) : [];
     const header = [

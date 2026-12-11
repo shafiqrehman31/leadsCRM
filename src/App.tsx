@@ -548,6 +548,29 @@ function WorkspaceApp() {
 
   const permissions = ROLE_PERMISSIONS[effectiveRole];
 
+  const superAdminEmails = useMemo(() => {
+    const set = new Set<string>([BOOTSTRAPPED_ADMIN_EMAIL]);
+    for (const ent of entities) {
+      for (const em of ent.superAdminEmails || []) {
+        if (em) set.add(em.toLowerCase());
+      }
+    }
+    for (const u of usersList) {
+      if (u.role === 'super_admin' && u.email) {
+        set.add(u.email.toLowerCase());
+      }
+    }
+    for (const g of accessGrants) {
+      if (g.status !== 'suspended' && g.role === 'super_admin' && g.email) {
+        set.add(g.email.toLowerCase());
+      }
+    }
+    if (effectiveRole === 'super_admin' && user?.email) {
+      set.add(user.email.toLowerCase());
+    }
+    return Array.from(set);
+  }, [entities, usersList, accessGrants, effectiveRole, user?.email]);
+
   // Drain pending external website / Google Ads webhook leads into Firestore + execute automations
   useEffect(() => {
     if (!authReady || !user || seeding || scopedEntities.length === 0 || !permissions.writeLeads) return;
@@ -865,6 +888,8 @@ function WorkspaceApp() {
                   userName={user.displayName || user.email || 'Advisor'}
                   canWrite={permissions.writeLeads}
                   isAdmin={effectiveRole === 'super_admin' || effectiveRole === 'entity_manager'}
+                  isSuperAdmin={effectiveRole === 'super_admin'}
+                  superAdminEmails={superAdminEmails}
                   openCreateModalSignal={quickLeadSignal}
                   initialSourceFilter={pipelineSourceFilter}
                   onNotify={dispatchNotification}
@@ -881,7 +906,7 @@ function WorkspaceApp() {
                     setPipelineSourceFilter(source || 'all');
                     setActiveSection('pipeline');
                   }}
-                  canExport={permissions.exportReports}
+                  canExport={effectiveRole === 'super_admin' && permissions.exportReports}
                 />
               )}
 

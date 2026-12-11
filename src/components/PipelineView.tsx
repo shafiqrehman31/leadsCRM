@@ -12,12 +12,13 @@ import {
   Mail,
   Phone,
   Search,
+  Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
-import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { runMatchingAutomations } from '../lib/automationEngine';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, getAuthBearerHeader, handleFirestoreError, OperationType } from '../lib/firebase';
 import { logLeadActivity } from '../lib/leadActivity';
 import {
   AutomationRule,
@@ -58,6 +59,8 @@ interface PipelineViewProps {
   userName: string;
   canWrite: boolean;
   isAdmin: boolean;
+  isSuperAdmin?: boolean;
+  superAdminEmails?: string[];
   openCreateModalSignal: number;
   initialSourceFilter?: 'all' | 'google_ads' | 'organic';
   onNotify: (params: { title: string; message: string; type: 'lead' | 'automation' | 'sync' | 'document'; entityId: string }) => void;
@@ -130,6 +133,8 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
   userName,
   canWrite,
   isAdmin,
+  isSuperAdmin = false,
+  superAdminEmails = [],
   openCreateModalSignal,
   initialSourceFilter = 'all',
   onNotify,
@@ -141,6 +146,10 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
   const [activeTab, setActiveTab] = useState<DrawerTab>('details');
   const [createOpen, setCreateOpen] = useState(false);
   const [savedBanner, setSavedBanner] = useState<Lead | null>(null);
+  const [leadToDelete, setLeadToDelete] = useState<Lead | null>(null);
+  const [deletingLead, setDeletingLead] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [pipelineBanner, setPipelineBanner] = useState<string | null>(null);
 
   // Drag & drop state
   const [draggedLeadId, setDraggedLeadId] = useState<string | null>(null);
@@ -251,13 +260,114 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
         actorUid: userUid,
         onNotify,
       });
+
+      // Notify all Super Admins via email in the background
+      (async () => {
+        try {
+          const headers = await getAuthBearerHeader();
+          const entityAdmins = entities.find((ent) => ent.id === lead.entityId)?.superAdminEmails || [];
+          const mergedAdmins = Array.from(new Set([...superAdminEmails, ...entityAdmins]));
+          const resp = await fetch('/api/notifications/stage-change', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...headers,
+            },
+            body: JSON.stringify({
+              leadId: lead.id,
+              leadCode: lead.leadCode || generateLeadCode(lead.entityId, lead.id),
+              entityId: lead.entityId,
+              entityName: lead.entityName,
+              companyName: lead.companyName,
+              contactName: lead.contactName,
+              contactEmail: lead.email,
+              contactPhone: lead.phone,
+              fromStage: prevLabel,
+              toStage: nextLabel,
+              dealValueAed: lead.dealValueAed,
+              changedByName: userName,
+              changedByEmail: userEmail,
+              superAdminEmails: mergedAdmins,
+            }),
+          });
+          const data = (await resp.json().catch(() => ({}))) as {
+            sent?: boolean;
+            configured?: boolean;
+            recipients?: string[];
+            message?: string;
+            error?: string;
+          };
+          if (data.sent) {
+            setPipelineBanner(
+              `Stage updated to "${nextLabel}". Alert email sent to Super Admin(s): ${(data.recipients || []).join(', ')}.`
+            );
+          } else if (data.configured === false && data.message) {
+            setPipelineBanner(data.message);
+          } else if (!resp.ok && data.error) {
+            setPipelineBanner(`Stage updated to "${nextLabel}", but Super Admin alert email failed: ${data.error}`);
+          }
+        } catch (emailErr) {
+          console.warn('Super Admin stage notification warning:', emailErr);
+        }
+      })();
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `leads/${lead.id}`);
     }
   };
 
+  const handleConfirmDeleteLead = async () => {
+    if (!isSuperAdmin || !leadToDelete || deletingLead) return;
+    setDeletingLead(true);
+    setDeleteError(null);
+    const target = leadToDelete;
+    const displayCode = target.leadCode || generateLeadCode(target.entityId, target.id);
+    try {
+      await deleteDoc(doc(db, 'leads', target.id));
+
+      const relatedFollowups = followups.filter((f) => f.leadId === target.id);
+      const relatedDocs = documents.filter((d) => d.leadId === target.id);
+      const relatedActivities = leadActivities.filter((a) => a.leadId === target.id);
+      await Promise.allSettled([
+        ...relatedFollowups.map((f) => deleteDoc(doc(db, 'followups', f.id))),
+        ...relatedDocs.map((d) => deleteDoc(doc(db, 'documents', d.id))),
+        ...relatedActivities.map((a) => deleteDoc(doc(db, 'lead_activities', a.id))),
+      ]);
+
+      if (activeLead?.id === target.id) {
+        setActiveLead(null);
+      }
+      if (savedBanner?.id === target.id) {
+        setSavedBanner(null);
+      }
+      setLeadToDelete(null);
+      setPipelineBanner(`Lead ${displayCode} (${target.companyName}) was permanently deleted from the pipeline.`);
+      onNotify({
+        title: `Deleted Lead: ${target.companyName}`,
+        message: `${displayCode} removed from ${target.entityName}`,
+        type: 'lead',
+        entityId: target.entityId,
+      });
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete lead from Firebase.');
+    } finally {
+      setDeletingLead(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
+      {pipelineBanner && (
+        <div className="px-4 py-2.5 rounded-lg border border-sky-500/40 bg-sky-500/10 text-xs text-sky-800 dark:text-sky-300 flex flex-wrap items-center justify-between gap-2">
+          <span>{pipelineBanner}</span>
+          <button
+            type="button"
+            onClick={() => setPipelineBanner(null)}
+            className="text-slate-500 hover:text-slate-800 dark:hover:text-white px-1 shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {savedBanner && (
         <div className="px-4 py-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-xs text-emerald-800 dark:text-emerald-300 flex flex-wrap items-center justify-between gap-2">
           <span>
@@ -508,7 +618,24 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                                   {lead.contactName} · {lead.phone}
                                 </p>
                               </div>
-                              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                              <div className="flex items-center gap-1 shrink-0">
+                                {isSuperAdmin && (
+                                  <button
+                                    type="button"
+                                    title="Delete lead (Super Admin)"
+                                    aria-label={`Delete ${lead.companyName}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setDeleteError(null);
+                                      setLeadToDelete(lead);
+                                    }}
+                                    className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                              </div>
                             </div>
 
                             <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/70 space-y-0.5 text-[11px]">
@@ -580,12 +707,13 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                   <th className="py-3 px-4 font-medium">Stage</th>
                   <th className="py-3 px-4 font-medium">Salesperson / Next</th>
                   <th className="py-3 px-4 font-medium text-right">Value</th>
+                  {isSuperAdmin && <th className="py-3 px-4 font-medium text-right">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm">
                 {filteredLeads.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                    <td colSpan={isSuperAdmin ? 7 : 6} className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
                       No leads match the current filter.
                     </td>
                   </tr>
@@ -643,6 +771,24 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                         <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white">
                           {formatAed(lead.dealValueAed)}
                         </td>
+                        {isSuperAdmin && (
+                          <td className="py-3 px-4 text-right">
+                            <button
+                              type="button"
+                              title="Delete lead (Super Admin)"
+                              aria-label={`Delete ${lead.companyName}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDeleteError(null);
+                                setLeadToDelete(lead);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-medium transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     );
                   })
@@ -720,14 +866,30 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => setActiveLead(null)}
-                        aria-label="Close lead file"
-                        className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
-                      >
-                        <X className="w-5 h-5" />
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isSuperAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteError(null);
+                              setLeadToDelete(activeLead);
+                            }}
+                            aria-label="Delete lead"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-medium"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete Lead</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setActiveLead(null)}
+                          aria-label="Close lead file"
+                          className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                        >
+                          <X className="w-5 h-5" />
+                        </button>
+                      </div>
                     </div>
 
                     {/* 8-Stage Selector */}
@@ -893,6 +1055,63 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
         }}
         onNotify={onNotify}
       />
+
+      {/* Super Admin Lead Deletion Confirmation Modal */}
+      {leadToDelete && isSuperAdmin && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Delete Lead from Pipeline?
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  This permanently deletes{' '}
+                  <strong className="text-slate-800 dark:text-slate-200">
+                    {leadToDelete.companyName}
+                  </strong>{' '}
+                  ({leadToDelete.leadCode || generateLeadCode(leadToDelete.entityId, leadToDelete.id)}) from{' '}
+                  <strong>{leadToDelete.entityName}</strong>.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={deletingLead}
+                onClick={() => setLeadToDelete(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {deleteError && (
+              <div className="p-3 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs font-medium text-rose-700 dark:text-rose-300">
+                {deleteError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={deletingLead}
+                onClick={() => setLeadToDelete(null)}
+                className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingLead}
+                onClick={handleConfirmDeleteLead}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-60"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deletingLead ? 'Deleting...' : 'Delete Lead Permanently'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

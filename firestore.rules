@@ -108,7 +108,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'name', 'slug', 'websiteUrl', 'tagline', 'jurisdictionFocus',
-          'status', 'monthlyTargetAed', 'memberUids', 'memberEmails', 'ownerId', 'createdAt', 'updatedAt'
+          'status', 'monthlyTargetAed', 'memberUids', 'memberEmails', 'superAdminEmails', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
@@ -120,6 +120,7 @@ service cloud.firestore {
         && data.monthlyTargetAed is number && data.monthlyTargetAed >= 0 && data.monthlyTargetAed <= 100000000
         && (!('memberUids' in data) || isBoundedStringList(data.memberUids, 30, 128))
         && (!('memberEmails' in data) || isBoundedStringList(data.memberEmails, 30, 160))
+        && (!('superAdminEmails' in data) || isBoundedStringList(data.superAdminEmails, 20, 160))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -484,7 +485,7 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isValidId(leadId) && (isAdmin() || isOwner(existing().ownerId));
+      allow delete: if isValidId(leadId) && isAdmin();
     }
 
     match /documents/{docId} {

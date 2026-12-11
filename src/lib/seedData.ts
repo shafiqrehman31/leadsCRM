@@ -158,6 +158,7 @@ export async function ensureUserAndWorkspaceSeed(
     entityBatch.set(doc(db, 'entities', ent.id), {
       ...ent,
       ...defaultMembers,
+      superAdminEmails: [email.toLowerCase()],
       ownerId: uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -865,6 +866,23 @@ export async function syncWorkspaceAccessPermissionsDetailed(
   const globalUidArr = uniqueStrings(Array.from(globalUids), 30);
   const globalEmailArr = uniqueStrings(Array.from(globalEmails), 30);
 
+  const superAdminEmailSet = new Set<string>([adminEmail.toLowerCase()]);
+  for (const aUid of adminUidSet) {
+    const u = usersByUid.get(aUid);
+    if (u?.email) superAdminEmailSet.add(u.email.toLowerCase());
+  }
+  for (const u of usersByUid.values()) {
+    if (u.role === 'super_admin' && u.email) {
+      superAdminEmailSet.add(u.email.toLowerCase());
+    }
+  }
+  for (const g of grants) {
+    if (g.status !== 'suspended' && g.role === 'super_admin' && g.email) {
+      superAdminEmailSet.add(g.email.toLowerCase());
+    }
+  }
+  const superAdminEmailArr = uniqueStrings(Array.from(superAdminEmailSet), 20);
+
   let updatedDocs = 0;
   let failedDocs = 0;
   let lastError: string | undefined;
@@ -903,8 +921,18 @@ export async function syncWorkspaceAccessPermissionsDetailed(
     const data = d.data() as BusinessEntity;
     const nextUids = uniqueStrings(Array.from(entityUids.get(data.id) || globalUids), 30);
     const nextEmails = uniqueStrings(Array.from(entityEmails.get(data.id) || globalEmails), 30);
-    if (!listsEqual(data.memberUids, nextUids) || !listsEqual(data.memberEmails, nextEmails)) {
-      pendingOps.push(() => safeUpdateDoc(d.ref, `entities/${d.id}`, { memberUids: nextUids, memberEmails: nextEmails }));
+    if (
+      !listsEqual(data.memberUids, nextUids) ||
+      !listsEqual(data.memberEmails, nextEmails) ||
+      !listsEqual(data.superAdminEmails, superAdminEmailArr)
+    ) {
+      pendingOps.push(() =>
+        safeUpdateDoc(d.ref, `entities/${d.id}`, {
+          memberUids: nextUids,
+          memberEmails: nextEmails,
+          superAdminEmails: superAdminEmailArr,
+        })
+      );
     }
   }
 

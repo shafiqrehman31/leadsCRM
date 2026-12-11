@@ -145,8 +145,9 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   if (q.get("utm_campaign")) sessionStorage.setItem("crm_utm_campaign", q.get("utm_campaign"));
 })();
 
-// Call sendLeadToCRM(formData) inside your website's form submit handler:
+// Call sendLeadToCRM(formData) inside your website's form submit handler (Contact page or Cost Calculator):
 async function sendLeadToCRM(form) {
+  var full = [form.firstName || form.first_name || "", form.lastName || form.last_name || ""].join(" ").trim();
   await fetch("${webhookBaseUrl}", {
     method: "POST",
     headers: {
@@ -154,11 +155,14 @@ async function sendLeadToCRM(form) {
       "X-CRM-Webhook-Secret": "${secretPlaceholder}"
     },
     body: JSON.stringify({
-      companyName: form.companyName || "",
-      contactName: form.name || form.fullName || "",
-      email: form.email || "",
-      phone: form.phone || form.mobile || "",
-      notes: form.message || form.notes || "",
+      companyName: form.companyName || form.company || "",
+      contactName: form.contactName || form.name || form.fullName || full || "",
+      email: form.email || form.workEmail || "",
+      phone: form.phone || form.phoneNumber || form.whatsappNumber || form.mobile || "",
+      serviceType: form.serviceType || form.service || form.subject || "",
+      jurisdiction: form.jurisdiction || "",
+      notes: form.message || form.notes || form.enquiry || "",
+      formLabel: form.formLabel || document.title || window.location.pathname,
       landingUrl: window.location.href,
       referrer: document.referrer || "Direct",
       utm_source: sessionStorage.getItem("crm_utm_source") || "",
@@ -170,7 +174,7 @@ async function sendLeadToCRM(form) {
 }
 </script>`;
 
-  const htmlFormSnippet = `<!-- Paste right before </body> on ${useUniversalEndpoint ? 'all 3 websites (auto-detects site)' : whEntitySlug} -->
+  const htmlFormSnippet = `<!-- Paste right before </body> on ${useUniversalEndpoint ? 'all 3 websites (auto-detects site & works on /contact + Cost Calculator)' : whEntitySlug} -->
 <script>
 (function () {
   var CRM_URL = "${webhookBaseUrl}";
@@ -181,24 +185,63 @@ async function sendLeadToCRM(form) {
     if (q.get(k)) sessionStorage.setItem("crm_" + k, q.get(k));
   });
 
+  function unwrapObj(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    var nested = raw.formData || raw.data || raw.fields || raw.submission || raw.payload;
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+      return Object.assign({}, nested, raw);
+    }
+    return raw;
+  }
+
+  function parseBodyAny(body) {
+    if (!body) return null;
+    try {
+      if (typeof body === "string") {
+        var trimmed = body.trim();
+        if (trimmed.charAt(0) === "{") return JSON.parse(trimmed);
+        if (trimmed.indexOf("=") !== -1) {
+          var usp = new URLSearchParams(trimmed);
+          var out = {};
+          usp.forEach(function (v, k) { if (v && !out[k]) out[k] = v; });
+          return out;
+        }
+      } else if (typeof FormData !== "undefined" && body instanceof FormData) {
+        var fdOut = {};
+        body.forEach(function (v, k) { if (typeof v === "string" && v.trim() && !fdOut[k]) fdOut[k] = v.trim(); });
+        return fdOut;
+      } else if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) {
+        var spOut = {};
+        body.forEach(function (v, k) { if (v && !spOut[k]) spOut[k] = v; });
+        return spOut;
+      }
+    } catch (e) {}
+    return null;
+  }
+
   var recentKeys = {};
-  function sendToCRM(data) {
-    if (!data || typeof data !== "object") return;
+  function sendToCRM(rawData) {
+    var data = unwrapObj(rawData);
+    if (!data) return;
     var hasContact = data.contactName || data.name || data.fullName || data.full_name ||
-      data["Client Name"] || data.email || data["Client Email"] || data.replyTo || data.replyto ||
-      data.phone || data["Phone / WhatsApp"] || data.whatsappNumber || data.mobile || data.tel;
+      data.firstName || data.first_name || data.clientName || data.senderName ||
+      data["your-name"] || data["Client Name"] || data.email || data["Client Email"] ||
+      data.clientEmail || data.senderEmail || data["your-email"] || data.replyTo || data.replyto ||
+      data.phone || data.phoneNumber || data.contactNumber || data["Phone / WhatsApp"] ||
+      data.whatsappNumber || data["your-phone"] || data.mobile || data.tel;
     if (!hasContact) return;
 
     var dedupeKey = String(
       data.trackingCode || data.leadRef || data.inquiryId || data["Lead ID"] ||
-      ((data.email || data["Client Email"] || data.replyTo || data.replyto || "") + "|" +
-       (data.whatsappNumber || data.phone || data["Phone / WhatsApp"] || ""))
+      ((data.email || data["Client Email"] || data["your-email"] || data.replyTo || data.replyto || "") + "|" +
+       (data.whatsappNumber || data.phone || data.phoneNumber || data["Phone / WhatsApp"] || data["your-phone"] || ""))
     ).toLowerCase();
     var now = Date.now();
-    if (dedupeKey && recentKeys[dedupeKey] && now - recentKeys[dedupeKey] < 8000) return;
-    if (dedupeKey) recentKeys[dedupeKey] = now;
+    if (dedupeKey && dedupeKey !== "|" && recentKeys[dedupeKey] && now - recentKeys[dedupeKey] < 8000) return;
+    if (dedupeKey && dedupeKey !== "|") recentKeys[dedupeKey] = now;
 
     var payload = Object.assign({}, data, {
+      formLabel: data.formLabel || document.title || window.location.pathname,
       landingUrl: data.landingUrl || window.location.href,
       referrer: data.referrer || document.referrer || "Direct",
       utm_source: data.utm_source || sessionStorage.getItem("crm_utm_source") || "",
@@ -217,43 +260,98 @@ async function sendLeadToCRM(form) {
     }).catch(function () {});
   }
 
+  function isFormSubmitEndpoint(url) {
+    if (!url || url.indexOf("/api/webhooks/leads") !== -1 || url.indexOf("/api/leads/key-event") !== -1) return false;
+    var u = url.toLowerCase();
+    return u.indexOf("/api/leads") !== -1 ||
+      u.indexOf("/api/contact") !== -1 ||
+      u.indexOf("/api/inquiry") !== -1 ||
+      u.indexOf("/api/enquiry") !== -1 ||
+      u.indexOf("/api/inquiries") !== -1 ||
+      u.indexOf("/api/pipedrive") !== -1 ||
+      u.indexOf("/api/send-") !== -1 ||
+      u.indexOf("/api/email") !== -1 ||
+      u.indexOf("/api/mail") !== -1 ||
+      u.indexOf("/api/form") !== -1 ||
+      u.indexOf("/api/submit") !== -1 ||
+      u.indexOf("/api/quote") !== -1 ||
+      u.indexOf("/api/proposal") !== -1 ||
+      u.indexOf("/api/calculator") !== -1 ||
+      u.indexOf("admin-ajax.php") !== -1 ||
+      u.indexOf("wp-json/") !== -1 ||
+      u.indexOf("api.web3forms.com/submit") !== -1 ||
+      u.indexOf("formsubmit.co/ajax") !== -1 ||
+      u.indexOf("formspree.io") !== -1;
+  }
+
+  function isIgnoredAnalyticsUrl(url) {
+    var u = (url || "").toLowerCase();
+    return !u || u.indexOf("/api/webhooks/leads") !== -1 || u.indexOf("/api/leads/key-event") !== -1 ||
+      u.indexOf("google-analytics") !== -1 || u.indexOf("googletagmanager") !== -1 ||
+      u.indexOf("facebook.com") !== -1 || u.indexOf("doubleclick") !== -1;
+  }
+
   var origFetch = window.fetch;
   window.fetch = function (input, init) {
-    var url = typeof input === "string" ? input : (input && input.url) || "";
-    var isLeadApi =
-      (url.indexOf("/api/leads/") !== -1 && url.indexOf("/api/leads/key-event") === -1) ||
-      url.indexOf("/api/contact/send-proposal") !== -1 ||
-      url.indexOf("/api/pipedrive/sync") !== -1 ||
-      url.indexOf("/api/send-quote-email") !== -1 ||
-      url.indexOf("/api/send-company-profile") !== -1 ||
-      url.indexOf("/api/email/send") !== -1 ||
-      url.indexOf("api.web3forms.com/submit") !== -1 ||
-      url.indexOf("formsubmit.co/ajax") !== -1;
-    if (isLeadApi && init && init.body && typeof init.body === "string") {
-      try { sendToCRM(JSON.parse(init.body)); } catch (e) {}
-    }
+    try {
+      var url = typeof input === "string" ? input : (input && input.url) || "";
+      var method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
+      if (method === "POST" && !isIgnoredAnalyticsUrl(url) && init && init.body) {
+        var parsed = parseBodyAny(init.body);
+        if (parsed && (isFormSubmitEndpoint(url) || parsed.email || parsed.phone || parsed.phoneNumber || parsed.contactName || parsed["your-email"])) {
+          sendToCRM(parsed);
+        }
+      }
+    } catch (e) {}
     return origFetch.apply(this, arguments);
   };
+
+  if (typeof XMLHttpRequest !== "undefined") {
+    var origOpen = XMLHttpRequest.prototype.open;
+    var origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      this._crmMethod = String(method || "GET").toUpperCase();
+      this._crmUrl = String(url || "");
+      return origOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function (body) {
+      try {
+        if (this._crmMethod === "POST" && !isIgnoredAnalyticsUrl(this._crmUrl) && body) {
+          var parsedXhr = parseBodyAny(body);
+          if (parsedXhr && (isFormSubmitEndpoint(this._crmUrl) || parsedXhr.email || parsedXhr.phone || parsedXhr.phoneNumber || parsedXhr.contactName || parsedXhr["your-email"])) {
+            sendToCRM(parsedXhr);
+          }
+        }
+      } catch (e) {}
+      return origSend.apply(this, arguments);
+    };
+  }
 
   document.addEventListener("submit", function (e) {
     var form = e.target;
     if (!form || form.tagName !== "FORM") return;
     var fd = new FormData(form);
-    var contactName = fd.get("name") || fd.get("fullName") || fd.get("full_name") || fd.get("your-name") || "";
-    var companyName = fd.get("company") || fd.get("companyName") || "";
-    var email = fd.get("email") || fd.get("your-email") || "";
-    var phone = fd.get("phone") || fd.get("whatsappNumber") || fd.get("mobile") || fd.get("tel") || "";
-    var notes = fd.get("message") || fd.get("notes") || "";
+    var first = fd.get("firstName") || fd.get("first_name") || "";
+    var last = fd.get("lastName") || fd.get("last_name") || "";
+    var full = [first, last].join(" ").trim();
+    var contactName = fd.get("name") || fd.get("fullName") || fd.get("full_name") || fd.get("your-name") || fd.get("clientName") || full || "";
+    var companyName = fd.get("company") || fd.get("companyName") || fd.get("your-company") || "";
+    var email = fd.get("email") || fd.get("your-email") || fd.get("workEmail") || "";
+    var phone = fd.get("phone") || fd.get("phoneNumber") || fd.get("contactNumber") || fd.get("whatsappNumber") || fd.get("your-phone") || fd.get("mobile") || fd.get("tel") || "";
+    var serviceType = fd.get("serviceType") || fd.get("service") || fd.get("subject") || fd.get("your-subject") || "";
+    var jurisdiction = fd.get("jurisdiction") || fd.get("emirate") || "";
+    var notes = fd.get("message") || fd.get("your-message") || fd.get("notes") || fd.get("enquiry") || "";
 
-    if (!contactName && !email && !phone) {
-      var fields = form.querySelectorAll("input, textarea");
+    if (!contactName || !email || !phone) {
+      var fields = form.querySelectorAll("input, textarea, select");
       fields.forEach(function (el) {
         var val = (el.value || "").trim();
-        if (!val) return;
+        if (!val || el.type === "hidden" || el.type === "submit") return;
         var hint = ((el.type || "") + " " + (el.name || "") + " " + (el.id || "") + " " + (el.placeholder || "")).toLowerCase();
         if (!email && (el.type === "email" || hint.indexOf("email") !== -1)) email = val;
         else if (!phone && (el.type === "tel" || hint.indexOf("phone") !== -1 || hint.indexOf("whatsapp") !== -1 || hint.indexOf("mobile") !== -1)) phone = val;
         else if (!companyName && hint.indexOf("company") !== -1) companyName = val;
+        else if (!serviceType && (el.tagName === "SELECT" || hint.indexOf("service") !== -1 || hint.indexOf("subject") !== -1)) serviceType = val;
         else if (!contactName && el.tagName === "INPUT" && (hint.indexOf("name") !== -1 || el.type === "text")) contactName = val;
         else if (!notes && el.tagName === "TEXTAREA") notes = val;
       });
@@ -264,9 +362,11 @@ async function sendLeadToCRM(form) {
       companyName: companyName,
       email: email,
       phone: phone,
+      serviceType: serviceType,
+      jurisdiction: jurisdiction,
       notes: notes
     });
-  });
+  }, true);
 })();
 </script>`;
 
@@ -434,7 +534,7 @@ async function sendLeadToCRM(form) {
               )}
             </p>
             <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-              For Vercel (<code className="font-mono text-[11px]">leadscrm-one.vercel.app</code>): add <code className="font-mono text-[11px]">CRM_WEBHOOK_SECRET</code> (and optional Upstash/Vercel <code className="font-mono text-[11px]">KV_REST_API_URL</code> + <code className="font-mono text-[11px]">KV_REST_API_TOKEN</code> so leads persist even when no CRM tab is open), redeploy with the latest code, and paste the updated HTML Auto-Capture snippet below into your website&apos;s <code className="font-mono text-[11px]">index.html</code>.
+              For Vercel (<code className="font-mono text-[11px]">leadscrm-one.vercel.app</code>): add <code className="font-mono text-[11px]">CRM_WEBHOOK_SECRET</code> (and optional Upstash/Vercel <code className="font-mono text-[11px]">KV_REST_API_URL</code> + <code className="font-mono text-[11px]">KV_REST_API_TOKEN</code> so leads persist even when no CRM tab is open), redeploy with the latest code, and paste the updated HTML Auto-Capture snippet below into your website&apos;s <code className="font-mono text-[11px]">index.html</code> (covering both the Instant Setup Cost Calculator and <code className="font-mono text-[11px]">venturezoneuae.com/contact</code> via <code className="font-mono text-[11px]">fetch</code>, <code className="font-mono text-[11px]">XMLHttpRequest</code>, <code className="font-mono text-[11px]">FormData</code>, and HTML form submits).
             </p>
             <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
               <label htmlFor="public-crm-url" className="text-slate-600 dark:text-slate-300 font-medium whitespace-nowrap">

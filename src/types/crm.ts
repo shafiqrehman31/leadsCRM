@@ -146,6 +146,7 @@ export interface BusinessEntity {
   monthlyTargetAed: number;
   memberUids?: string[];
   memberEmails?: string[];
+  superAdminEmails?: string[];
   ownerId: string;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
@@ -745,7 +746,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, RolePermissionSet> = {
     manageAutomations: true,
     manageIntegrations: true,
     manageTeamRoles: false,
-    exportReports: true,
+    exportReports: false,
   },
   sales_advisor: {
     manageEntities: false,
@@ -754,7 +755,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, RolePermissionSet> = {
     manageAutomations: false,
     manageIntegrations: false,
     manageTeamRoles: false,
-    exportReports: true,
+    exportReports: false,
   },
   pro_officer: {
     manageEntities: false,
@@ -763,7 +764,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, RolePermissionSet> = {
     manageAutomations: false,
     manageIntegrations: false,
     manageTeamRoles: false,
-    exportReports: true,
+    exportReports: false,
   },
   accountant: {
     manageEntities: false,
@@ -772,7 +773,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, RolePermissionSet> = {
     manageAutomations: false,
     manageIntegrations: true,
     manageTeamRoles: false,
-    exportReports: true,
+    exportReports: false,
   },
   viewer: {
     manageEntities: false,
