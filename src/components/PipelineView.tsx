@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
   Calendar,
+  Check,
   CheckSquare,
   ChevronRight,
+  Copy,
   ExternalLink,
   FileText,
   Flame,
@@ -24,6 +26,7 @@ import {
   AutomationRule,
   BusinessEntity,
   ComplianceDocument,
+  EmailTemplate,
   FollowUpTask,
   Lead,
   LeadActivity,
@@ -52,8 +55,7 @@ interface PipelineViewProps {
   followups: FollowUpTask[];
   documents: ComplianceDocument[];
   leadActivities: LeadActivity[];
-  selectedEntityId: string;
-  onSelectEntity: (entityId: string) => void;
+  emailTemplates?: EmailTemplate[];
   userUid: string;
   userEmail?: string;
   userName: string;
@@ -159,8 +161,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
   followups,
   documents,
   leadActivities,
-  selectedEntityId,
-  onSelectEntity,
+  emailTemplates = [],
   userUid,
   userEmail = '',
   userName,
@@ -183,6 +184,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
   const [deletingLead, setDeletingLead] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [pipelineBanner, setPipelineBanner] = useState<string | null>(null);
+  const [copiedTrackingCode, setCopiedTrackingCode] = useState(false);
 
   // Drag & drop state
   const [draggedLeadId, setDraggedLeadId] = useState<string | null>(null);
@@ -207,23 +209,19 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
     }
   }, [leads, activeLead?.id]);
 
-  const entityFilteredLeads = useMemo(() => {
-    return leads.filter((l) => selectedEntityId === 'all' || l.entityId === selectedEntityId);
-  }, [leads, selectedEntityId]);
-
   const sourceCounts = useMemo(() => {
     let googleAds = 0;
     let organic = 0;
-    for (const l of entityFilteredLeads) {
+    for (const l of leads) {
       if (classifyLeadSource(l.sourceChannel) === 'google_ads') googleAds += 1;
       else organic += 1;
     }
-    return { all: entityFilteredLeads.length, googleAds, organic };
-  }, [entityFilteredLeads]);
+    return { all: leads.length, googleAds, organic };
+  }, [leads]);
 
   const filteredLeads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const matched = entityFilteredLeads.filter((l) => {
+    const matched = leads.filter((l) => {
       const kind = classifyLeadSource(l.sourceChannel);
       if (sourceFilter !== 'all' && kind !== sourceFilter) return false;
       if (!q) return true;
@@ -244,11 +242,11 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
       if (diff !== 0) return diff;
       return b.id.localeCompare(a.id);
     });
-  }, [entityFilteredLeads, sourceFilter, searchQuery]);
+  }, [leads, sourceFilter, searchQuery]);
 
   const isLeadLocked = (lead: Lead): boolean => {
     const norm = normalizeLeadStage(lead.stage);
-    return (norm === 'lead_closed' || norm === 'lead_lost') && !isAdmin;
+    return norm === 'license_issued' && !isAdmin;
   };
 
   const handleOpenLead = (lead: Lead, tab: DrawerTab = 'details') => {
@@ -299,10 +297,33 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
         onNotify,
       });
 
-      // Notify all Super Admins via email in the background
+      // Sync stage immediately to Live Application Progress Tracker & notify Super Admins in background
       (async () => {
         try {
           const headers = await getAuthBearerHeader();
+          const trackingCode = lead.leadCode || generateLeadCode(lead.entityId, lead.id);
+          await fetch('/api/tracker/sync', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...headers,
+            },
+            body: JSON.stringify({
+              items: [
+                {
+                  id: lead.id,
+                  leadCode: trackingCode,
+                  entityId: lead.entityId,
+                  entityName: lead.entityName,
+                  companyName: lead.companyName,
+                  serviceRequired: lead.serviceRequired || lead.serviceType || 'Company Formation',
+                  jurisdiction: lead.jurisdiction,
+                  stage: nextStage,
+                  formationStatus: lead.formationStatus || '',
+                },
+              ],
+            }),
+          }).catch(() => {});
           const entityAdmins = entities.find((ent) => ent.id === lead.entityId)?.superAdminEmails || [];
           const mergedAdmins = Array.from(new Set([...superAdminEmails, ...entityAdmins]));
           const resp = await fetch('/api/notifications/stage-change', {
@@ -434,38 +455,9 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
         </div>
       )}
 
-      {/* Top Filter & Website Switcher Strip */}
+      {/* Top Filter Strip */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* 3-Website Switcher */}
-          <div className="flex items-center gap-1 p-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#111827] overflow-x-auto max-w-full">
-            <button
-              type="button"
-              onClick={() => onSelectEntity('all')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                selectedEntityId === 'all'
-                  ? 'bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              All 3 Websites
-            </button>
-            {entities.map((ent) => (
-              <button
-                key={ent.id}
-                type="button"
-                onClick={() => onSelectEntity(ent.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  selectedEntityId === ent.id
-                    ? 'bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {ent.name}
-              </button>
-            ))}
-          </div>
-
           {/* Source Filter: All / Google Ads / Organic */}
           <div className="flex items-center gap-1 p-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#111827]">
             <button
@@ -930,8 +922,74 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                       </div>
                     </div>
 
-                    {/* 8-Stage Selector */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {/* Live Application Progress Tracker Bar */}
+                    {(() => {
+                      const stageIdx = Math.max(
+                        0,
+                        PIPELINE_STAGES.findIndex((s) => s.id === currentNormStage)
+                      );
+                      const progressPct = Math.round(((stageIdx + 1) / PIPELINE_STAGES.length) * 100);
+                      const activeStageMeta = PIPELINE_STAGES[stageIdx] || PIPELINE_STAGES[0];
+                      const entitySiteUrl =
+                        entities.find((e) => e.id === activeLead.entityId)?.websiteUrl ||
+                        (activeLead.entityId === 'simply-biz'
+                          ? 'https://simply-biz.com/'
+                          : activeLead.entityId === 'simplybiznest'
+                          ? 'https://simplybiznest.com/'
+                          : 'https://venturezoneuae.com/');
+
+                      return (
+                        <div className="p-2.5 rounded-lg border border-emerald-500/25 bg-emerald-500/5 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                                Live Application Progress Tracker
+                              </span>
+                              <span className="text-slate-400">·</span>
+                              <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                                {activeStageMeta.label} ({stageIdx + 1}/{PIPELINE_STAGES.length} · {progressPct}%)
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(displayCode);
+                                  setCopiedTrackingCode(true);
+                                  setTimeout(() => setCopiedTrackingCode(false), 1600);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] font-mono text-[11px] text-slate-700 dark:text-slate-200 hover:border-emerald-500"
+                              >
+                                {copiedTrackingCode ? (
+                                  <Check className="w-3 h-3 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                                <span>{copiedTrackingCode ? 'Copied Code' : `Code: ${displayCode}`}</span>
+                              </button>
+                              <a
+                                href={entitySiteUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] text-sky-600 dark:text-sky-400 hover:underline"
+                              >
+                                <span>{activeLead.entityName}</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            </div>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-emerald-500 transition-all duration-300"
+                              style={{ width: `${progressPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* 9-Stage Selector */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                       {PIPELINE_STAGES.map((s, idx) => {
                         const active = currentNormStage === s.id;
                         return (
@@ -992,7 +1050,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                   <div className="flex-1 overflow-y-auto p-5">
                     {locked && (
                       <div className="mb-4 p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300">
-                        This deal is in a closed/lost terminal stage. Only Super Admins or Entity Managers can reopen or edit it.
+                        This application has reached License Issued. Only Super Admins or Entity Managers can reopen or edit it.
                       </div>
                     )}
 
@@ -1047,6 +1105,8 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                       <LeadCommsTab
                         lead={activeLead}
                         onLeadUpdated={setActiveLead}
+                        documents={documents}
+                        emailTemplates={emailTemplates}
                         canWrite={canWrite}
                         isAdmin={isAdmin}
                         locked={locked}
@@ -1076,7 +1136,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
         entities={entities}
         automations={automations}
         teamMembers={teamMembers}
-        selectedEntityId={selectedEntityId}
+        selectedEntityId="all"
         userUid={userUid}
         userEmail={userEmail}
         userName={userName}
@@ -1085,9 +1145,6 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
           const createdSource = classifyLeadSource(created.sourceChannel);
           if (sourceFilter !== 'all' && sourceFilter !== createdSource) {
             setSourceFilter('all');
-          }
-          if (selectedEntityId !== 'all' && selectedEntityId !== created.entityId) {
-            onSelectEntity(created.entityId);
           }
           setSavedBanner(created);
         }}

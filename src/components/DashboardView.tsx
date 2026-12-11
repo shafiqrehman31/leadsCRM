@@ -17,8 +17,6 @@ import {
 interface DashboardViewProps {
   entities: BusinessEntity[];
   leads: Lead[];
-  selectedEntityId: string;
-  onSelectEntity: (id: string) => void;
   onOpenPipeline: (source?: 'all' | 'google_ads' | 'organic') => void;
   canExport: boolean;
 }
@@ -26,35 +24,29 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   entities,
   leads,
-  selectedEntityId,
-  onSelectEntity,
   onOpenPipeline,
   canExport,
 }) => {
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
-  const filteredLeads = useMemo(
-    () => (selectedEntityId === 'all' ? leads : leads.filter((l) => l.entityId === selectedEntityId)),
-    [leads, selectedEntityId]
-  );
+  const filteredLeads = leads;
 
   const metrics = useMemo(() => {
     const googleAdsLeads = filteredLeads.filter((l) => classifyLeadSource(l.sourceChannel) === 'google_ads');
     const organicLeads = filteredLeads.filter((l) => classifyLeadSource(l.sourceChannel) === 'organic');
-    const closedLeads = filteredLeads.filter((l) => normalizeLeadStage(l.stage) === 'lead_closed');
-    const lostLeads = filteredLeads.filter((l) => normalizeLeadStage(l.stage) === 'lead_lost');
-    const activeLeads = filteredLeads.filter((l) => {
+    const closedLeads = filteredLeads.filter((l) => normalizeLeadStage(l.stage) === 'license_issued');
+    const paidAndBeyond = filteredLeads.filter((l) => {
       const s = normalizeLeadStage(l.stage);
-      return s !== 'lead_closed' && s !== 'lead_lost';
+      return ['paid', 'docs_pending', 'pre_approval', 'signing', 'filed_with_authority'].includes(s);
     });
+    const activeLeads = filteredLeads.filter((l) => normalizeLeadStage(l.stage) !== 'license_issued');
 
     const closedAed = closedLeads.reduce((sum, l) => sum + (l.dealValueAed || 0), 0);
     const activeAed = activeLeads.reduce((sum, l) => sum + (l.dealValueAed || 0), 0);
     const googleAdsAed = googleAdsLeads.reduce((sum, l) => sum + (l.dealValueAed || 0), 0);
     const organicAed = organicLeads.reduce((sum, l) => sum + (l.dealValueAed || 0), 0);
-    const decided = closedLeads.length + lostLeads.length;
-    const closeRate = decided > 0 ? Math.round((closedLeads.length / decided) * 100) : 0;
+    const closeRate = filteredLeads.length > 0 ? Math.round((closedLeads.length / filteredLeads.length) * 100) : 0;
 
     return {
       totalCount: filteredLeads.length,
@@ -66,7 +58,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       organicAed,
       closedCount: closedLeads.length,
       closedAed,
-      lostCount: lostLeads.length,
+      inProgressCount: paidAndBeyond.length,
       closeRate,
     };
   }, [filteredLeads]);
@@ -76,9 +68,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const entLeads = leads.filter((l) => l.entityId === ent.id);
       const googleAdsCount = entLeads.filter((l) => classifyLeadSource(l.sourceChannel) === 'google_ads').length;
       const organicCount = entLeads.filter((l) => classifyLeadSource(l.sourceChannel) === 'organic').length;
-      const callbackCount = entLeads.filter((l) => normalizeLeadStage(l.stage) === 'follow_up').length;
-      const closedList = entLeads.filter((l) => normalizeLeadStage(l.stage) === 'lead_closed');
-      const lostCount = entLeads.filter((l) => normalizeLeadStage(l.stage) === 'lead_lost').length;
+      const callbackCount = entLeads.filter((l) =>
+        ['paid', 'docs_pending', 'pre_approval', 'signing', 'filed_with_authority'].includes(normalizeLeadStage(l.stage))
+      ).length;
+      const closedList = entLeads.filter((l) => normalizeLeadStage(l.stage) === 'license_issued');
       const closedAed = closedList.reduce((sum, l) => sum + (l.dealValueAed || 0), 0);
       const cleanHost = ent.websiteUrl.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
 
@@ -90,7 +83,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         organicCount,
         callbackCount,
         closedCount: closedList.length,
-        lostCount,
         closedAed,
       };
     });
@@ -139,7 +131,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `emirates-crm-${selectedEntityId}-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `emirates-crm-leads-${new Date().toISOString().slice(0, 10)}.csv`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -153,36 +145,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Website Scope Tabs + Export */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-1 p-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#111827] overflow-x-auto">
-          <button
-            type="button"
-            onClick={() => onSelectEntity('all')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              selectedEntityId === 'all'
-                ? 'bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            All 3 Websites
-          </button>
-          {entities.map((ent) => (
-            <button
-              key={ent.id}
-              type="button"
-              onClick={() => onSelectEntity(ent.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                selectedEntityId === ent.id
-                  ? 'bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {ent.name}
-            </button>
-          ))}
-        </div>
-
+      {/* Export & Print Actions */}
+      <div className="flex items-center justify-end gap-2">
         <div className="flex items-center gap-2 shrink-0">
           {canExport && (
             <button
@@ -257,12 +221,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </button>
 
         <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] space-y-2">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Lead Closed</p>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">License Issued</p>
           <p className="font-mono text-2xl font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
             {formatAed(metrics.closedAed)}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            {metrics.closedCount} closed · {metrics.lostCount} lost ({metrics.closeRate}% win rate)
+            {metrics.closedCount} issued · {metrics.inProgressCount} in filing ({metrics.closeRate}% completion)
           </p>
         </div>
       </div>
@@ -296,19 +260,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <th className="py-3 px-5 font-medium">Website</th>
                   <th className="py-3 px-3 font-medium text-right">Google Ads</th>
                   <th className="py-3 px-3 font-medium text-right">Organic</th>
-                  <th className="py-3 px-3 font-medium text-right">Follow-up</th>
-                  <th className="py-3 px-3 font-medium text-right">Won / Closed</th>
-                  <th className="py-3 px-5 font-medium text-right">Closed AED</th>
+                  <th className="py-3 px-3 font-medium text-right">In Filing</th>
+                  <th className="py-3 px-3 font-medium text-right">License Issued</th>
+                  <th className="py-3 px-5 font-medium text-right">Issued AED</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm">
                 {websiteRows.map((row) => (
                   <tr
                     key={row.entity.id}
-                    onClick={() => {
-                      onSelectEntity(row.entity.id);
-                      onOpenPipeline('all');
-                    }}
+                    onClick={() => onOpenPipeline('all')}
                     className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer transition-colors"
                   >
                     <td className="py-3.5 px-5">
@@ -346,7 +307,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Deals by Stage
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Current count and AED value across all 8 pipeline stages
+              Current count and AED value across all 9 pipeline stages
             </p>
           </div>
 

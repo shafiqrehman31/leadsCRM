@@ -5,12 +5,13 @@ export type EntityStatus = 'active' | 'upcoming' | 'archived';
 export type LeadStage =
   | 'new_lead'
   | 'contacted'
-  | 'qualified'
-  | 'quotation_sent'
-  | 'negotiation'
-  | 'follow_up'
-  | 'lead_closed'
-  | 'lead_lost';
+  | 'quote_sent'
+  | 'paid'
+  | 'docs_pending'
+  | 'pre_approval'
+  | 'signing'
+  | 'filed_with_authority'
+  | 'license_issued';
 
 export type DepartmentName =
   | 'Sales & Advisory'
@@ -371,6 +372,29 @@ export interface PushNotificationItem {
   createdAt?: Timestamp | string;
 }
 
+export interface EmailTemplateAttachment {
+  docFileId: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  storageUrl: string;
+}
+
+export interface EmailTemplate {
+  id: string;
+  name: string;
+  subject: string;
+  body: string;
+  fromBrand?: string;
+  attachments?: EmailTemplateAttachment[];
+  createdByUid: string;
+  createdByName: string;
+  memberUids?: string[];
+  ownerId: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
 export const PIPELINE_STAGES: Array<{
   id: LeadStage;
   label: string;
@@ -383,7 +407,7 @@ export const PIPELINE_STAGES: Array<{
     id: 'new_lead',
     label: 'New Lead',
     shortLabel: 'New Lead',
-    description: 'Received but not contacted.',
+    description: 'Received from website or manual entry.',
     accentBar: 'bg-sky-500',
     colorClass: 'text-sky-600 dark:text-sky-400',
   },
@@ -396,52 +420,60 @@ export const PIPELINE_STAGES: Array<{
     colorClass: 'text-indigo-600 dark:text-indigo-400',
   },
   {
-    id: 'qualified',
-    label: 'Qualified',
-    shortLabel: 'Qualified',
-    description: 'Requirements and budget established.',
-    accentBar: 'bg-cyan-500',
-    colorClass: 'text-cyan-600 dark:text-cyan-400',
-  },
-  {
-    id: 'quotation_sent',
-    label: 'Quotation Sent',
-    shortLabel: 'Quotation',
-    description: 'Proposal or package provided.',
+    id: 'quote_sent',
+    label: 'Quote Sent',
+    shortLabel: 'Quote Sent',
+    description: 'Proposal and setup cost estimate shared.',
     accentBar: 'bg-violet-500',
     colorClass: 'text-violet-600 dark:text-violet-400',
   },
   {
-    id: 'negotiation',
-    label: 'Negotiation',
-    shortLabel: 'Negotiation',
-    description: 'Discussing price and terms.',
+    id: 'paid',
+    label: 'Paid',
+    shortLabel: 'Paid',
+    description: 'Client confirmed and payment received.',
+    accentBar: 'bg-teal-500',
+    colorClass: 'text-teal-600 dark:text-teal-400',
+  },
+  {
+    id: 'docs_pending',
+    label: 'Docs Pending',
+    shortLabel: 'Docs Pending',
+    description: 'Awaiting KYC, passport, or visa documents.',
     accentBar: 'bg-amber-500',
     colorClass: 'text-amber-600 dark:text-amber-400',
   },
   {
-    id: 'follow_up',
-    label: 'Follow-up',
-    shortLabel: 'Follow-up',
-    description: 'Awaiting client response.',
+    id: 'pre_approval',
+    label: 'Pre-Approval',
+    shortLabel: 'Pre-Approval',
+    description: 'Trade name and initial approval in progress.',
     accentBar: 'bg-orange-500',
     colorClass: 'text-orange-600 dark:text-orange-400',
   },
   {
-    id: 'lead_closed',
-    label: 'Won / Closed',
-    shortLabel: 'Won / Closed',
-    description: 'Client confirmed and payment received.',
-    accentBar: 'bg-emerald-500',
-    colorClass: 'text-emerald-600 dark:text-emerald-400',
+    id: 'signing',
+    label: 'Signing',
+    shortLabel: 'Signing',
+    description: 'MOA / AOA and incorporation forms signing.',
+    accentBar: 'bg-cyan-500',
+    colorClass: 'text-cyan-600 dark:text-cyan-400',
   },
   {
-    id: 'lead_lost',
-    label: 'Lost',
-    shortLabel: 'Lost',
-    description: 'Client declined or went elsewhere.',
-    accentBar: 'bg-rose-500',
-    colorClass: 'text-rose-600 dark:text-rose-400',
+    id: 'filed_with_authority',
+    label: 'Filed with Authority',
+    shortLabel: 'Filed',
+    description: 'Submitted to DED or Free Zone authority.',
+    accentBar: 'bg-blue-500',
+    colorClass: 'text-blue-600 dark:text-blue-400',
+  },
+  {
+    id: 'license_issued',
+    label: 'License Issued',
+    shortLabel: 'License Issued',
+    description: 'Trade license issued and setup complete.',
+    accentBar: 'bg-emerald-500',
+    colorClass: 'text-emerald-600 dark:text-emerald-400',
   },
 ];
 
@@ -452,25 +484,33 @@ export function normalizeLeadStage(rawStage: string): LeadStage {
       return 'new_lead';
     case 'contacted':
     case 'not_answered':
-      return 'contacted';
     case 'qualified':
     case 'discovery_kyc':
-      return 'qualified';
-    case 'quotation_sent':
-    case 'proposal_sent':
-      return 'quotation_sent';
-    case 'negotiation':
-    case 'license_processing':
-      return 'negotiation';
-    case 'follow_up':
-    case 'call_back':
-      return 'follow_up';
-    case 'lead_closed':
-    case 'closed_won':
-      return 'lead_closed';
     case 'lead_lost':
     case 'closed_lost':
-      return 'lead_lost';
+      return 'contacted';
+    case 'quote_sent':
+    case 'quotation_sent':
+    case 'proposal_sent':
+    case 'follow_up':
+    case 'call_back':
+      return 'quote_sent';
+    case 'paid':
+      return 'paid';
+    case 'docs_pending':
+      return 'docs_pending';
+    case 'pre_approval':
+      return 'pre_approval';
+    case 'signing':
+      return 'signing';
+    case 'filed_with_authority':
+    case 'negotiation':
+    case 'license_processing':
+      return 'filed_with_authority';
+    case 'license_issued':
+    case 'lead_closed':
+    case 'closed_won':
+      return 'license_issued';
     default:
       return 'new_lead';
   }

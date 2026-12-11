@@ -222,10 +222,207 @@ interface QueuedLeadItem {
 
 const TMP_QUEUE_PATH = '/tmp/emirates_crm_pending_leads.json';
 const TMP_DOCS_DIR = '/tmp/emirates_crm_docs';
+const TMP_TRACKER_PATH = '/tmp/emirates_crm_tracker.json';
 const KV_HASH_KEY = 'emirates_crm:pending_leads';
 const KV_DOCS_HASH_KEY = 'emirates_crm:doc_files';
+const KV_TRACKER_HASH_KEY = 'emirates_crm:tracker_status';
 const pendingWebhookLeads: QueuedLeadItem[] = [];
 const recentLeadFingerprints = new Map<string, number>();
+
+const TRACKER_STAGES = [
+  { id: 'new_lead', label: 'New Lead' },
+  { id: 'contacted', label: 'Contacted' },
+  { id: 'quote_sent', label: 'Quote Sent' },
+  { id: 'paid', label: 'Paid' },
+  { id: 'docs_pending', label: 'Docs Pending' },
+  { id: 'pre_approval', label: 'Pre-Approval' },
+  { id: 'signing', label: 'Signing' },
+  { id: 'filed_with_authority', label: 'Filed with Authority' },
+  { id: 'license_issued', label: 'License Issued' },
+] as const;
+
+interface TrackerSnapshot {
+  trackingCode: string;
+  leadId: string;
+  entityId: string;
+  entityName: string;
+  websiteUrl: string;
+  companyName: string;
+  serviceRequired: string;
+  jurisdiction: string;
+  stage: string;
+  stageLabel: string;
+  stageIndex: number;
+  progressPct: number;
+  formationStatus?: string;
+  updatedAt: string;
+}
+
+const trackerMemoryStore = new Map<string, TrackerSnapshot>();
+
+function normalizeStageForTracker(rawStage: string): (typeof TRACKER_STAGES)[number]['id'] {
+  switch (rawStage) {
+    case 'new_lead':
+    case 'new_inquiry':
+      return 'new_lead';
+    case 'contacted':
+    case 'not_answered':
+    case 'qualified':
+    case 'discovery_kyc':
+    case 'lead_lost':
+    case 'closed_lost':
+      return 'contacted';
+    case 'quote_sent':
+    case 'quotation_sent':
+    case 'proposal_sent':
+    case 'follow_up':
+    case 'call_back':
+      return 'quote_sent';
+    case 'paid':
+      return 'paid';
+    case 'docs_pending':
+      return 'docs_pending';
+    case 'pre_approval':
+      return 'pre_approval';
+    case 'signing':
+      return 'signing';
+    case 'filed_with_authority':
+    case 'negotiation':
+    case 'license_processing':
+      return 'filed_with_authority';
+    case 'license_issued':
+    case 'lead_closed':
+    case 'closed_won':
+      return 'license_issued';
+    default:
+      return 'new_lead';
+  }
+}
+
+function getEntityWebsiteUrl(entityId: string): string {
+  const lower = (entityId || '').toLowerCase();
+  if (lower.includes('simplybiznest')) return 'https://simplybiznest.com/';
+  if (lower.includes('simply-biz') || lower.includes('simplybiz')) return 'https://simply-biz.com/';
+  return 'https://venturezoneuae.com/';
+}
+
+function getEntityDisplayName(entityId: string, fallback?: string): string {
+  if (fallback && fallback.trim().length >= 2) return fallback.trim().slice(0, 100);
+  const lower = (entityId || '').toLowerCase();
+  if (lower.includes('simplybiznest')) return 'SimplyBizNest';
+  if (lower.includes('simply-biz') || lower.includes('simplybiz')) return 'Simply Biz';
+  return 'VentureZone UAE';
+}
+
+function buildTrackerSnapshot(raw: Record<string, unknown>): TrackerSnapshot | null {
+  const rawCode = sanitizeText(raw.trackingCode || raw.leadCode, 40).toUpperCase();
+  if (!rawCode || rawCode.length < 2) return null;
+  const entityId = sanitizeText(raw.entityId || raw.entitySlug, 64) || 'venturezone';
+  const normStage = normalizeStageForTracker(sanitizeText(raw.stage, 60));
+  const stageIdx = Math.max(
+    0,
+    TRACKER_STAGES.findIndex((s) => s.id === normStage)
+  );
+  const stageObj = TRACKER_STAGES[stageIdx] || TRACKER_STAGES[0];
+  const progressPct = Math.round(((stageIdx + 1) / TRACKER_STAGES.length) * 100);
+
+  return {
+    trackingCode: rawCode,
+    leadId: sanitizeText(raw.leadId || raw.id, 128) || rawCode,
+    entityId,
+    entityName: getEntityDisplayName(entityId, sanitizeText(raw.entityName, 100)),
+    websiteUrl: sanitizeText(raw.websiteUrl, 200) || getEntityWebsiteUrl(entityId),
+    companyName: sanitizeText(raw.companyName, 140) || 'Corporate Setup Application',
+    serviceRequired: sanitizeText(raw.serviceRequired || raw.serviceType, 120) || 'Company Formation',
+    jurisdiction: sanitizeText(raw.jurisdiction, 80) || 'Dubai, UAE',
+    stage: stageObj.id,
+    stageLabel: stageObj.label,
+    stageIndex: stageIdx,
+    progressPct,
+    formationStatus: sanitizeText(raw.formationStatus, 100) || undefined,
+    updatedAt: sanitizeText(raw.updatedAt, 60) || new Date().toISOString(),
+  };
+}
+
+function hydrateTrackerFromTmp() {
+  if (trackerMemoryStore.size > 0) return;
+  try {
+    if (!fs.existsSync(TMP_TRACKER_PATH)) return;
+    const parsed = JSON.parse(fs.readFileSync(TMP_TRACKER_PATH, 'utf-8')) as Record<string, TrackerSnapshot>;
+    if (parsed && typeof parsed === 'object') {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (v?.trackingCode) trackerMemoryStore.set(k.toUpperCase(), v);
+      }
+    }
+  } catch {
+    // Ignore malformed file
+  }
+}
+
+function persistTrackerToTmp() {
+  try {
+    const obj: Record<string, TrackerSnapshot> = {};
+    for (const [k, v] of trackerMemoryStore.entries()) {
+      obj[k] = v;
+    }
+    fs.writeFileSync(TMP_TRACKER_PATH, JSON.stringify(obj), 'utf-8');
+  } catch {
+    // Ignore read-only fs
+  }
+}
+
+async function upsertTrackerSnapshots(items: TrackerSnapshot[]): Promise<number> {
+  if (items.length === 0) return 0;
+  hydrateTrackerFromTmp();
+  for (const item of items) {
+    const code = item.trackingCode.toUpperCase();
+    trackerMemoryStore.set(code, item);
+    if (getKvRestConfig()) {
+      await runKvCommand(['HSET', KV_TRACKER_HASH_KEY, code, JSON.stringify(item)]);
+    }
+  }
+  persistTrackerToTmp();
+  return items.length;
+}
+
+async function getTrackerSnapshotByCode(code: string): Promise<TrackerSnapshot | null> {
+  const cleanCode = sanitizeText(code, 48).toUpperCase();
+  if (!cleanCode) return null;
+  if (getKvRestConfig()) {
+    const raw = await runKvCommand<string>(['HGET', KV_TRACKER_HASH_KEY, cleanCode]);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as TrackerSnapshot;
+        if (parsed?.trackingCode) return parsed;
+      } catch {
+        // Fallback to memory/tmp
+      }
+    }
+  }
+  hydrateTrackerFromTmp();
+  return trackerMemoryStore.get(cleanCode) || null;
+}
+
+async function listTrackerSnapshots(): Promise<TrackerSnapshot[]> {
+  if (getKvRestConfig()) {
+    const kvRaw = await runKvCommand<string[]>(['HGETALL', KV_TRACKER_HASH_KEY]);
+    if (Array.isArray(kvRaw)) {
+      const out: TrackerSnapshot[] = [];
+      for (let i = 1; i < kvRaw.length; i += 2) {
+        try {
+          const parsed = JSON.parse(kvRaw[i]) as TrackerSnapshot;
+          if (parsed?.trackingCode) out.push(parsed);
+        } catch {
+          // Ignore malformed entry
+        }
+      }
+      out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      return out;
+    }
+  }
+  hydrateTrackerFromTmp();
+  return Array.from(trackerMemoryStore.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
 
 function getKvRestConfig(): { url: string; token: string } | null {
   const rawUrl = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').trim();
@@ -684,6 +881,7 @@ export function createApiApp() {
   const app = express();
   app.disable('x-powered-by');
   app.use('/api/documents/upload', express.json({ limit: '5mb' }));
+  app.use('/api/communications/email', express.json({ limit: '12mb' }));
   app.use(express.json({ limit: '512kb' }));
   app.use(express.urlencoded({ extended: true, limit: '256kb' }));
 
@@ -692,6 +890,17 @@ export function createApiApp() {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-CRM-Webhook-Secret, Authorization');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  app.use('/api/tracker', (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
@@ -815,6 +1024,19 @@ export function createApiApp() {
     if (authMode === 'secret') {
       recentLeadFingerprints.set(dedupeSig, nowMs);
       await enqueuePendingLead(item);
+      if (normalizedLead.leadCode) {
+        const snap = buildTrackerSnapshot({
+          trackingCode: normalizedLead.leadCode,
+          leadId: receiptId,
+          entityId: entitySlug,
+          companyName: normalizedLead.companyName,
+          serviceRequired: normalizedLead.serviceRequired || normalizedLead.serviceType,
+          jurisdiction: normalizedLead.jurisdiction,
+          stage: 'new_lead',
+          updatedAt: item.receivedAt,
+        });
+        if (snap) await upsertTrackerSnapshots([snap]);
+      }
     }
 
     res.status(201).json({
@@ -854,6 +1076,64 @@ export function createApiApp() {
     const remaining = await ackPendingLeads(receiptIds);
     res.json({ remaining });
   });
+
+  // --- Live Application Progress Tracker API (Simply Biz, SimplyBizNest, VentureZone UAE) ---
+  app.post('/api/tracker/sync', requireAuth, async (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawItems = Array.isArray(body.items) ? body.items.slice(0, 250) : [];
+    const snapshots: TrackerSnapshot[] = [];
+    for (const raw of rawItems) {
+      if (raw && typeof raw === 'object') {
+        const snap = buildTrackerSnapshot(raw as Record<string, unknown>);
+        if (snap) snapshots.push(snap);
+      }
+    }
+    const syncedCount = await upsertTrackerSnapshots(snapshots);
+    res.json({
+      syncedCount,
+      stages: TRACKER_STAGES,
+    });
+  });
+
+  app.get('/api/tracker/list', requireAuth, async (_req: Request, res: Response) => {
+    const items = await listTrackerSnapshots();
+    res.json({
+      items,
+      stages: TRACKER_STAGES,
+    });
+  });
+
+  const handleTrackerStatusLookup = async (req: Request, res: Response) => {
+    const code = sanitizeText(req.params.code || req.query.code || req.query.ref || req.query.leadCode, 48).toUpperCase();
+    if (!code || code.length < 2) {
+      res.status(400).json({
+        found: false,
+        error: 'Please enter a valid application tracking code (e.g. SB-..., SBN-..., VZ-...).',
+        stages: TRACKER_STAGES,
+      });
+      return;
+    }
+
+    const tracking = await getTrackerSnapshotByCode(code);
+    if (!tracking) {
+      res.status(404).json({
+        found: false,
+        code,
+        error: `No live application found for tracking code "${code}".`,
+        stages: TRACKER_STAGES,
+      });
+      return;
+    }
+
+    res.json({
+      found: true,
+      tracking,
+      stages: TRACKER_STAGES,
+    });
+  };
+
+  app.get('/api/tracker/status', handleTrackerStatusLookup);
+  app.get('/api/tracker/status/:code', handleTrackerStatusLookup);
 
   // --- Company Formation Document Upload & Secure Download ---
   app.post('/api/documents/upload', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
@@ -991,12 +1271,64 @@ export function createApiApp() {
     });
   });
 
+  async function loadStoredDocumentFile(fileId: string): Promise<{
+    fileName: string;
+    mimeType: string;
+    base64: string;
+  } | null> {
+    if (!/^[a-zA-Z0-9_-]{4,64}$/.test(fileId)) return null;
+    if (getKvRestConfig()) {
+      const rawKv = await runKvCommand<string>(['HGET', KV_DOCS_HASH_KEY, fileId]);
+      if (rawKv) {
+        try {
+          const parsed = JSON.parse(rawKv) as { fileName?: string; mimeType?: string; base64?: string };
+          if (parsed?.base64) {
+            return {
+              fileName: parsed.fileName || 'attachment',
+              mimeType: parsed.mimeType || 'application/octet-stream',
+              base64: parsed.base64,
+            };
+          }
+        } catch {
+          // Ignore malformed entry
+        }
+      }
+    }
+    try {
+      const targetPath = path.resolve(TMP_DOCS_DIR, `${fileId}.json`);
+      if (targetPath.startsWith(TMP_DOCS_DIR + path.sep) && fs.existsSync(targetPath)) {
+        const parsed = JSON.parse(fs.readFileSync(targetPath, 'utf-8')) as {
+          fileName?: string;
+          mimeType?: string;
+          base64?: string;
+        };
+        if (parsed?.base64) {
+          return {
+            fileName: parsed.fileName || 'attachment',
+            mimeType: parsed.mimeType || 'application/octet-stream',
+            base64: parsed.base64,
+          };
+        }
+      }
+    } catch {
+      // Ignore read failure
+    }
+    return null;
+  }
+
+  interface EmailAttachmentPayload {
+    fileName: string;
+    mimeType: string;
+    base64: string;
+  }
+
   async function sendServerEmail(params: {
     to: string[];
     subject: string;
     text: string;
     fromBrand?: string;
     replyTo?: string;
+    attachments?: EmailAttachmentPayload[];
   }): Promise<{
     sent: boolean;
     configured: boolean;
@@ -1007,6 +1339,7 @@ export function createApiApp() {
     statusCode?: number;
   }> {
     const identity = resolveBrandEmailIdentity(params.fromBrand);
+    const emailAttachments = params.attachments || [];
     const resendKey = (process.env.RESEND_API_KEY || '').trim();
     if (resendKey) {
       try {
@@ -1022,6 +1355,14 @@ export function createApiApp() {
             subject: params.subject,
             text: params.text,
             ...(params.replyTo ? { reply_to: params.replyTo } : {}),
+            ...(emailAttachments.length > 0
+              ? {
+                  attachments: emailAttachments.map((att) => ({
+                    filename: att.fileName,
+                    content: att.base64,
+                  })),
+                }
+              : {}),
           }),
         });
         const data = (await resp.json().catch(() => ({}))) as { id?: string; message?: string };
@@ -1079,6 +1420,15 @@ export function createApiApp() {
           subject: params.subject,
           text: params.text,
           replyTo: params.replyTo || undefined,
+          ...(emailAttachments.length > 0
+            ? {
+                attachments: emailAttachments.map((att) => ({
+                  filename: att.fileName,
+                  content: Buffer.from(att.base64, 'base64'),
+                  contentType: att.mimeType,
+                })),
+              }
+            : {}),
         });
         return {
           sent: true,
@@ -1124,6 +1474,42 @@ export function createApiApp() {
       return;
     }
 
+    const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
+    const resolvedAttachments: EmailAttachmentPayload[] = [];
+    for (const rawAtt of rawAttachments) {
+      if (!rawAtt || typeof rawAtt !== 'object') continue;
+      const attObj = rawAtt as Record<string, unknown>;
+      const docFileId = sanitizeText(attObj.docFileId, 64);
+      const rawName = sanitizeText(attObj.fileName, 200);
+      const rawMime = sanitizeText(attObj.mimeType, 120) || 'application/octet-stream';
+      const rawB64 = typeof attObj.base64Data === 'string' ? attObj.base64Data.trim() : '';
+
+      if (rawB64) {
+        const cleaned = rawB64.includes('base64,') ? rawB64.split('base64,')[1] : rawB64;
+        const buf = Buffer.from(cleaned, 'base64');
+        if (buf.length > 0 && buf.length <= 3 * 1024 * 1024) {
+          resolvedAttachments.push({
+            fileName: path.basename(rawName || 'attachment').replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 160),
+            mimeType: rawMime,
+            base64: cleaned,
+          });
+        }
+      } else if (docFileId) {
+        const stored = await loadStoredDocumentFile(docFileId);
+        if (!stored) {
+          res.status(404).json({
+            error: `Attached file "${rawName || docFileId}" was not found on the server (configure KV storage or re-upload the file).`,
+          });
+          return;
+        }
+        resolvedAttachments.push({
+          fileName: rawName || stored.fileName,
+          mimeType: stored.mimeType || rawMime,
+          base64: stored.base64,
+        });
+      }
+    }
+
     const mailtoUrl = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(messageText)}`;
     const result = await sendServerEmail({
       to: [to],
@@ -1131,6 +1517,7 @@ export function createApiApp() {
       text: messageText,
       fromBrand: senderBrand,
       replyTo,
+      attachments: resolvedAttachments,
     });
 
     if (!result.configured) {
@@ -1140,6 +1527,7 @@ export function createApiApp() {
         provider: 'none',
         from: result.from,
         mailtoUrl,
+        attachmentCount: resolvedAttachments.length,
         message:
           'Direct server email is not configured yet. Add RESEND_API_KEY (or SMTP_HOST, SMTP_USER, SMTP_PASS) and SIMPLY_BIZ_FROM_EMAIL in Vercel Environment Variables, or click "Open in Mail App" to send and log immediately.',
       });
@@ -1163,6 +1551,7 @@ export function createApiApp() {
       provider: result.provider,
       messageId: result.messageId,
       from: result.from,
+      attachmentCount: resolvedAttachments.length,
     });
   });
 

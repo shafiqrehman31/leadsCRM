@@ -19,6 +19,7 @@ import {
   Trash2,
   Upload,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db, getAuthBearerHeader } from '../lib/firebase';
@@ -35,6 +36,8 @@ import {
   DOC_CATEGORIES,
   DocumentCategory,
   DocumentStatus,
+  EmailTemplate,
+  EmailTemplateAttachment,
   FIELD_LIMITS,
   FOLLOW_UP_ACTION_OPTIONS,
   FollowUpActionOption,
@@ -790,7 +793,7 @@ export const LeadDetailsFormTab: React.FC<LeadTabCommonProps> = ({
           </div>
           <div className="space-y-1 sm:col-span-2">
             <label className="block text-[11px] text-slate-500 dark:text-slate-400">
-              Lost Reason {normalizeLeadStage(lead.stage) === 'lead_lost' ? '(Recommended)' : ''}
+              Lost / Hold Reason
             </label>
             <select
               disabled={disabled}
@@ -1727,12 +1730,54 @@ export const LeadFormationDocsTab: React.FC<
 };
 
 // ============================================================================
-// 4. DIRECT EMAIL (AS SIMPLY BIZ) & CALL TAB
+// 4. DIRECT EMAIL (WITH UPLOAD, ATTACHMENTS & TEMPLATES) & CALL TAB
 // ============================================================================
-export const LeadCommsTab: React.FC<LeadTabCommonProps> = ({
+interface EmailComposerAttachment {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes?: number;
+  base64Data?: string;
+  docFileId?: string;
+  sourceLabel: 'Upload' | 'Lead Doc' | 'Template';
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const cleaned = result.includes('base64,') ? result.split('base64,')[1] : result;
+      if (!cleaned) {
+        reject(new Error('Could not read file contents.'));
+        return;
+      }
+      resolve(cleaned);
+    };
+    reader.onerror = () => reject(new Error('Failed to read selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function formatAttachmentBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export const LeadCommsTab: React.FC<
+  LeadTabCommonProps & {
+    documents?: ComplianceDocument[];
+    emailTemplates?: EmailTemplate[];
+  }
+> = ({
   lead,
   onLeadUpdated,
+  documents = [],
+  emailTemplates = [],
   canWrite,
+  isAdmin,
   locked,
   userUid,
   userEmail,
@@ -1746,14 +1791,39 @@ export const LeadCommsTab: React.FC<LeadTabCommonProps> = ({
     callConfigured: boolean;
   } | null>(null);
 
-  const [fromBrand, setFromBrand] = useState('Simply Biz');
+  const defaultBrandFromLead =
+    lead.entityId === 'simplybiznest'
+      ? 'SimplyBizNest'
+      : lead.entityId === 'venturezone'
+      ? 'VentureZone UAE'
+      : 'Simply Biz';
+
+  const [fromBrand, setFromBrand] = useState(defaultBrandFromLead);
   const [toEmail, setToEmail] = useState(lead.email);
   const [subject, setSubject] = useState(
     `${lead.leadCode ? `[${lead.leadCode}] ` : ''}UAE Company Setup Proposal — ${lead.companyName}`
   );
   const [body, setBody] = useState(
-    `Dear ${lead.contactName},\n\nThank you for connecting with Simply Biz regarding ${lead.serviceRequired || lead.serviceType || 'your UAE business setup'} in ${lead.jurisdiction}.\n\nPlease find our initial consultation notes and let us know a convenient time to finalize your setup requirements.\n\nBest regards,\n${userName || 'Advisory Team'}\nSimply Biz Corporate Services\nhttps://www.simply-biz.com/`
+    `Dear ${lead.contactName},\n\nThank you for connecting with ${defaultBrandFromLead} regarding ${lead.serviceRequired || lead.serviceType || 'your UAE business setup'} in ${lead.jurisdiction}.\n\nPlease find our initial consultation notes and let us know a convenient time to finalize your setup requirements.\n\nBest regards,\n${userName || 'Advisory Team'}\n${defaultBrandFromLead} Corporate Services`
   );
+
+  // Direct email attachments state
+  const [attachments, setAttachments] = useState<EmailComposerAttachment[]>([]);
+  const [saveUploadsToLeadDocs, setSaveUploadsToLeadDocs] = useState(true);
+  const [uploadingEmailFile, setUploadingEmailFile] = useState(false);
+
+  // Custom Email Template builder state
+  const [showAddTemplate, setShowAddTemplate] = useState(false);
+  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
+  const [tplName, setTplName] = useState('');
+  const [tplBrand, setTplBrand] = useState(defaultBrandFromLead);
+  const [tplSubject, setTplSubject] = useState('');
+  const [tplBody, setTplBody] = useState('');
+  const [tplAttachments, setTplAttachments] = useState<EmailTemplateAttachment[]>([]);
+  const [uploadingTplFile, setUploadingTplFile] = useState(false);
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [templateError, setTemplateError] = useState<string | null>(null);
+
   const [sendingEmail, setSendingEmail] = useState(false);
   const [emailFeedback, setEmailFeedback] = useState<{
     type: 'success' | 'info' | 'error';
@@ -1772,7 +1842,9 @@ export const LeadCommsTab: React.FC<LeadTabCommonProps> = ({
   useEffect(() => {
     setToEmail(lead.email);
     setSubject(`${lead.leadCode ? `[${lead.leadCode}] ` : ''}UAE Company Setup — ${lead.companyName}`);
-  }, [lead]);
+    setAttachments([]);
+    setEmailFeedback(null);
+  }, [lead.id]);
 
   useEffect(() => {
     let active = true;
@@ -1792,22 +1864,339 @@ export const LeadCommsTab: React.FC<LeadTabCommonProps> = ({
     };
   }, []);
 
+  const leadVaultDocs = documents.filter(
+    (d) => d.leadId === lead.id && typeof d.storageUrl === 'string' && d.storageUrl.startsWith('/api/documents/file/')
+  );
+
+  const substitutePlaceholders = (raw: string): string => {
+    const code = lead.leadCode || generateLeadCode(lead.entityId, lead.id);
+    return raw
+      .replace(/\{\{\s*contactName\s*\}\}/gi, lead.contactName || 'Client')
+      .replace(/\{\{\s*companyName\s*\}\}/gi, lead.companyName || '')
+      .replace(/\{\{\s*leadCode\s*\}\}/gi, code)
+      .replace(/\{\{\s*service\s*\}\}/gi, lead.serviceRequired || lead.serviceType || 'Company Formation')
+      .replace(/\{\{\s*jurisdiction\s*\}\}/gi, lead.jurisdiction || 'UAE')
+      .replace(/\{\{\s*entityName\s*\}\}/gi, lead.entityName || fromBrand);
+  };
+
   const applyTemplate = (kind: 'proposal' | 'docs' | 'followup') => {
     if (kind === 'proposal') {
       setSubject(`${lead.leadCode ? `[${lead.leadCode}] ` : ''}Business Setup Quotation — ${lead.companyName}`);
       setBody(
-        `Dear ${lead.contactName},\n\nFollowing our discussion with Simply Biz, here is your tailored setup summary:\n• Service: ${lead.serviceRequired || lead.serviceType}\n• Jurisdiction: ${lead.jurisdiction}${lead.preferredFreeZone ? ` (${lead.preferredFreeZone})` : ''}\n• Visas Required: ${lead.visasRequired || 'TBD'}\n• Estimated Package: ${formatAed(lead.quotationAmountAed || lead.dealValueAed)}\n\nReply to this email or WhatsApp us so we can reserve your trade name right away.\n\nWarm regards,\n${userName || 'Simply Biz Advisory'}\nSimply Biz`
+        `Dear ${lead.contactName},\n\nFollowing our discussion with ${fromBrand}, here is your tailored setup summary:\n• Service: ${lead.serviceRequired || lead.serviceType}\n• Jurisdiction: ${lead.jurisdiction}${lead.preferredFreeZone ? ` (${lead.preferredFreeZone})` : ''}\n• Visas Required: ${lead.visasRequired || 'TBD'}\n• Estimated Package: ${formatAed(lead.quotationAmountAed || lead.dealValueAed)}\n\nReply to this email or WhatsApp us so we can reserve your trade name right away.\n\nWarm regards,\n${userName || 'Advisory Team'}\n${fromBrand}`
       );
     } else if (kind === 'docs') {
-      setSubject(`${lead.leadCode ? `[${lead.leadCode}] ` : ''}Required Documents Checklist — Simply Biz`);
+      setSubject(`${lead.leadCode ? `[${lead.leadCode}] ` : ''}Required Documents Checklist — ${fromBrand}`);
       setBody(
-        `Dear ${lead.contactName},\n\nTo proceed with your ${lead.companyName} formation via Simply Biz, please reply with clear copies of:\n1. Shareholder Passport (valid 6+ months)\n2. UAE Visa / Entry Stamp & Emirates ID (if resident)\n3. Passport-size photo (white background)\n4. 3 Proposed Company Trade Names\n\nBest regards,\n${userName || 'Simply Biz PRO Team'}\nSimply Biz`
+        `Dear ${lead.contactName},\n\nTo proceed with your ${lead.companyName} formation via ${fromBrand}, please reply with clear copies of:\n1. Shareholder Passport (valid 6+ months)\n2. UAE Visa / Entry Stamp & Emirates ID (if resident)\n3. Passport-size photo (white background)\n4. 3 Proposed Company Trade Names\n\nBest regards,\n${userName || 'PRO Team'}\n${fromBrand}`
       );
     } else {
       setSubject(`Following up on your UAE setup inquiry — ${lead.companyName}`);
       setBody(
-        `Dear ${lead.contactName},\n\nChecking in from Simply Biz regarding your ${lead.serviceRequired || 'Company Formation'} inquiry. Would you like to schedule a quick 10-minute call this week?\n\nBest regards,\n${userName || 'Simply Biz Team'}`
+        `Dear ${lead.contactName},\n\nChecking in from ${fromBrand} regarding your ${lead.serviceRequired || 'Company Formation'} inquiry. Would you like to schedule a quick 10-minute call this week?\n\nBest regards,\n${userName || 'Advisory Team'}\n${fromBrand}`
       );
+    }
+  };
+
+  const applyCustomTemplate = (tpl: EmailTemplate) => {
+    if (tpl.fromBrand) {
+      setFromBrand(tpl.fromBrand);
+    }
+    setSubject(substitutePlaceholders(tpl.subject));
+    setBody(substitutePlaceholders(tpl.body));
+
+    if (tpl.attachments && tpl.attachments.length > 0) {
+      setAttachments((prev) => {
+        const next = [...prev];
+        for (const att of tpl.attachments || []) {
+          if (next.length >= 5) break;
+          if (next.some((item) => item.docFileId && item.docFileId === att.docFileId)) continue;
+          next.push({
+            id: `tpl_att_${att.docFileId}`,
+            fileName: att.fileName,
+            mimeType: att.mimeType,
+            fileSizeBytes: att.fileSizeBytes,
+            docFileId: att.docFileId,
+            sourceLabel: 'Template',
+          });
+        }
+        return next;
+      });
+    }
+  };
+
+  const handleUploadEmailAttachments = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    setUploadingEmailFile(true);
+    setEmailFeedback(null);
+    try {
+      const headers = await getAuthBearerHeader();
+      const added: EmailComposerAttachment[] = [];
+
+      for (const file of files) {
+        if (attachments.length + added.length >= 5) {
+          setEmailFeedback({ type: 'info', text: 'Maximum 5 attachments allowed per email.' });
+          break;
+        }
+        if (file.size === 0 || file.size > 3 * 1024 * 1024) {
+          setEmailFeedback({
+            type: 'error',
+            text: `"${file.name}" exceeds the 3 MB per-file attachment limit.`,
+          });
+          continue;
+        }
+
+        const base64Data = await readFileAsBase64(file);
+        let docFileId: string | undefined;
+
+        if (saveUploadsToLeadDocs && !locked) {
+          const uploadResp = await fetch('/api/documents/upload', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({
+              fileName: file.name,
+              mimeType: file.type || 'application/octet-stream',
+              base64Data,
+            }),
+          });
+          if (uploadResp.ok) {
+            const up = (await uploadResp.json()) as {
+              docFileId: string;
+              fileName: string;
+              mimeType: string;
+              fileSizeBytes: number;
+              storageUrl: string;
+            };
+            docFileId = up.docFileId;
+            const docId = `doc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            await setDoc(doc(db, 'documents', docId), {
+              id: docId,
+              leadId: lead.id,
+              companyName: lead.companyName,
+              entityId: lead.entityId,
+              title: file.name.slice(0, 160),
+              category: 'trade_name',
+              status: 'pending_review',
+              storageProvider: 'internal',
+              storageUrl: up.storageUrl,
+              fileName: up.fileName,
+              mimeType: up.mimeType,
+              fileSizeBytes: up.fileSizeBytes,
+              uploadedByUid: userUid,
+              uploadedByName: userName,
+              notes: 'Uploaded & attached via Direct Email composer',
+              memberUids: lead.memberUids || [userUid],
+              ownerId: userUid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        added.push({
+          id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          fileSizeBytes: file.size,
+          base64Data,
+          docFileId,
+          sourceLabel: 'Upload',
+        });
+      }
+
+      if (added.length > 0) {
+        setAttachments((prev) => [...prev, ...added].slice(0, 5));
+      }
+    } catch (err) {
+      setEmailFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to attach file.',
+      });
+    } finally {
+      setUploadingEmailFile(false);
+    }
+  };
+
+  const handleAttachExistingLeadDoc = (docId: string) => {
+    if (!docId) return;
+    const found = leadVaultDocs.find((d) => d.id === docId);
+    if (!found || !found.storageUrl) return;
+    const docFileId = found.storageUrl.split('/').pop() || '';
+    if (!docFileId) return;
+
+    if (attachments.length >= 5) {
+      setEmailFeedback({ type: 'info', text: 'Maximum 5 attachments allowed per email.' });
+      return;
+    }
+    if (attachments.some((a) => a.docFileId === docFileId)) return;
+
+    setAttachments((prev) => [
+      ...prev,
+      {
+        id: `doc_att_${found.id}`,
+        fileName: found.fileName || found.title,
+        mimeType: found.mimeType || 'application/octet-stream',
+        fileSizeBytes: found.fileSizeBytes,
+        docFileId,
+        sourceLabel: 'Lead Doc',
+      },
+    ]);
+  };
+
+  const handleUploadTemplateAttachment = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    setUploadingTplFile(true);
+    setTemplateError(null);
+    try {
+      const headers = await getAuthBearerHeader();
+      const uploaded: EmailTemplateAttachment[] = [];
+      for (const file of files) {
+        if (tplAttachments.length + uploaded.length >= 5) {
+          setTemplateError('Maximum 5 attachments allowed per template.');
+          break;
+        }
+        if (file.size === 0 || file.size > 3 * 1024 * 1024) {
+          setTemplateError(`"${file.name}" exceeds the 3 MB per-file limit.`);
+          continue;
+        }
+        const base64Data = await readFileAsBase64(file);
+        const resp = await fetch('/api/documents/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({
+            fileName: file.name,
+            mimeType: file.type || 'application/octet-stream',
+            base64Data,
+          }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          docFileId?: string;
+          fileName?: string;
+          mimeType?: string;
+          fileSizeBytes?: number;
+          storageUrl?: string;
+          error?: string;
+        };
+        if (!resp.ok || !data.docFileId || !data.storageUrl) {
+          setTemplateError(data.error || `Failed to upload "${file.name}".`);
+          continue;
+        }
+        uploaded.push({
+          docFileId: data.docFileId,
+          fileName: data.fileName || file.name,
+          mimeType: data.mimeType || file.type || 'application/octet-stream',
+          fileSizeBytes: data.fileSizeBytes ?? file.size,
+          storageUrl: data.storageUrl,
+        });
+      }
+      if (uploaded.length > 0) {
+        setTplAttachments((prev) => [...prev, ...uploaded].slice(0, 5));
+      }
+    } catch (err) {
+      setTemplateError(err instanceof Error ? err.message : 'Unable to upload template attachment.');
+    } finally {
+      setUploadingTplFile(false);
+    }
+  };
+
+  const openNewTemplateEditor = () => {
+    setEditingTemplateId(null);
+    setTplName('');
+    setTplBrand(fromBrand);
+    setTplSubject(subject);
+    setTplBody(body);
+    setTplAttachments([]);
+    setTemplateError(null);
+    setShowAddTemplate(true);
+  };
+
+  const openEditTemplateEditor = (tpl: EmailTemplate) => {
+    setEditingTemplateId(tpl.id);
+    setTplName(tpl.name);
+    setTplBrand(tpl.fromBrand || fromBrand);
+    setTplSubject(tpl.subject);
+    setTplBody(tpl.body);
+    setTplAttachments(tpl.attachments || []);
+    setTemplateError(null);
+    setShowAddTemplate(true);
+  };
+
+  const handleSaveTemplate = async () => {
+    if (!canWrite) return;
+    const cleanName = tplName.trim();
+    const cleanSubject = tplSubject.trim();
+    const cleanBody = tplBody.trim();
+    if (cleanName.length < 2 || cleanSubject.length < 2 || cleanBody.length < 2) {
+      setTemplateError('Template name, subject, and message body must each be at least 2 characters.');
+      return;
+    }
+
+    setSavingTemplate(true);
+    setTemplateError(null);
+    try {
+      const normalizedAttachments: EmailTemplateAttachment[] = tplAttachments.slice(0, 5).map((a) => ({
+        docFileId: a.docFileId,
+        fileName: a.fileName,
+        mimeType: a.mimeType,
+        fileSizeBytes: a.fileSizeBytes,
+        storageUrl: a.storageUrl,
+      }));
+
+      if (editingTemplateId) {
+        await updateDoc(doc(db, 'email_templates', editingTemplateId), {
+          name: cleanName.slice(0, 100),
+          subject: cleanSubject.slice(0, 240),
+          body: cleanBody.slice(0, 8000),
+          fromBrand: tplBrand.slice(0, 80),
+          attachments: normalizedAttachments,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const templateId = `tpl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        await setDoc(doc(db, 'email_templates', templateId), {
+          id: templateId,
+          name: cleanName.slice(0, 100),
+          subject: cleanSubject.slice(0, 240),
+          body: cleanBody.slice(0, 8000),
+          fromBrand: tplBrand.slice(0, 80),
+          attachments: normalizedAttachments,
+          createdByUid: userUid,
+          createdByName: (userName || userEmail || 'Team Member').slice(0, 120),
+          memberUids: [userUid],
+          ownerId: userUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      setShowAddTemplate(false);
+      setEditingTemplateId(null);
+      setEmailFeedback({
+        type: 'success',
+        text: `Template "${cleanName}" saved${normalizedAttachments.length > 0 ? ` with ${normalizedAttachments.length} attachment(s)` : ''}.`,
+      });
+    } catch (err) {
+      setTemplateError(err instanceof Error ? err.message : 'Unable to save template to Firebase.');
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
+
+  const handleDeleteTemplate = async (tpl: EmailTemplate) => {
+    if (!canWrite) return;
+    try {
+      await deleteDoc(doc(db, 'email_templates', tpl.id));
+    } catch (err) {
+      setEmailFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to delete template.',
+      });
     }
   };
 
@@ -1841,6 +2230,12 @@ export const LeadCommsTab: React.FC<LeadTabCommonProps> = ({
           body,
           fromBrand,
           replyTo: userEmail,
+          attachments: attachments.map((att) => ({
+            docFileId: att.docFileId,
+            fileName: att.fileName,
+            mimeType: att.mimeType,
+            base64Data: att.base64Data,
+          })),
         }),
       });
       const data = (await resp.json().catch(() => ({}))) as {
@@ -1848,10 +2243,12 @@ export const LeadCommsTab: React.FC<LeadTabCommonProps> = ({
         configured?: boolean;
         from?: string;
         mailtoUrl?: string;
+        attachmentCount?: number;
         message?: string;
         error?: string;
       };
 
+      const attNames = attachments.map((a) => a.fileName).join(', ');
       if (resp.ok && data.sent) {
         await markLastContactToday();
         await logLeadActivity({
@@ -1860,8 +2257,8 @@ export const LeadCommsTab: React.FC<LeadTabCommonProps> = ({
           actorName: userName,
           actorEmail: userEmail,
           actionType: 'email_sent',
-          summary: `Sent email as ${fromBrand} to ${toEmail}`,
-          details: `Subject: ${subject}`,
+          summary: `Sent email as ${fromBrand} to ${toEmail}${attachments.length > 0 ? ` (${attachments.length} attachment${attachments.length > 1 ? 's' : ''})` : ''}`,
+          details: `Subject: ${subject}${attNames ? ` | Attachments: ${attNames}` : ''}`,
         });
         onNotify({
           title: `Email Sent as ${fromBrand}`,
@@ -1869,14 +2266,19 @@ export const LeadCommsTab: React.FC<LeadTabCommonProps> = ({
           type: 'lead',
           entityId: lead.entityId,
         });
+        setAttachments([]);
         setEmailFeedback({
           type: 'success',
-          text: `Email delivered directly via ${data.from || fromBrand} and logged to file history.`,
+          text: `Email delivered directly via ${data.from || fromBrand}${data.attachmentCount ? ` with ${data.attachmentCount} attachment(s)` : ''} and logged to file history.`,
         });
       } else if (data.configured === false) {
         setEmailFeedback({
           type: 'info',
-          text: data.message || 'Direct server email is not configured yet.',
+          text:
+            (data.message || 'Direct server email is not configured yet.') +
+            (attachments.length > 0
+              ? ` Note: Browser Mail App links cannot include file attachments (${attNames}); add RESEND_API_KEY or SMTP credentials in Vercel to deliver attachments directly.`
+              : ''),
           mailtoUrl: data.mailtoUrl,
         });
       } else {
@@ -1981,16 +2383,29 @@ export const LeadCommsTab: React.FC<LeadTabCommonProps> = ({
               Send Direct Email from CRM
             </h4>
           </div>
-          {commStatus && (
-            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              {commStatus.emailConfigured
-                ? `Connected (${commStatus.emailProvider.toUpperCase()})`
-                : 'Mail App / SMTP Ready'}
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {commStatus && (
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                {commStatus.emailConfigured
+                  ? `Connected (${commStatus.emailProvider.toUpperCase()})`
+                  : 'Mail App / SMTP Ready'}
+              </span>
+            )}
+            {canWrite && (
+              <button
+                type="button"
+                onClick={openNewTemplateEditor}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-medium"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Add Template</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
+        {/* Built-in + Custom Saved Templates */}
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => applyTemplate('proposal')}
@@ -2012,7 +2427,168 @@ export const LeadCommsTab: React.FC<LeadTabCommonProps> = ({
           >
             Template: Follow-up
           </button>
+
+          {emailTemplates.map((tpl) => (
+            <div
+              key={tpl.id}
+              className="inline-flex items-center rounded border border-emerald-500/40 bg-emerald-500/10 text-[11px] text-emerald-800 dark:text-emerald-200 overflow-hidden"
+            >
+              <button
+                type="button"
+                onClick={() => applyCustomTemplate(tpl)}
+                className="px-2 py-1 inline-flex items-center gap-1 hover:bg-emerald-500/15"
+              >
+                <span>{tpl.name}</span>
+                {tpl.attachments && tpl.attachments.length > 0 && (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] font-mono text-emerald-700 dark:text-emerald-300">
+                    <Paperclip className="w-2.5 h-2.5" />
+                    {tpl.attachments.length}
+                  </span>
+                )}
+              </button>
+              {canWrite && (isAdmin || tpl.ownerId === userUid) && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openEditTemplateEditor(tpl)}
+                    title="Edit template"
+                    className="px-1.5 py-1 border-l border-emerald-500/30 hover:bg-emerald-500/20 text-[10px]"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteTemplate(tpl)}
+                    title="Delete template"
+                    className="px-1.5 py-1 border-l border-emerald-500/30 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </>
+              )}
+            </div>
+          ))}
         </div>
+
+        {/* Custom Template Creator / Editor with Attachment Option */}
+        {showAddTemplate && (
+          <div className="p-3 rounded-lg border border-emerald-500/40 bg-white dark:bg-[#161E2E] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                {editingTemplateId ? 'Edit Email Template' : 'Create Reusable Email Template (with Attachments)'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAddTemplate(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {templateError && (
+              <div className="p-2 rounded bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-700 dark:text-rose-300">
+                {templateError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={tplName}
+                onChange={(e) => setTplName(e.target.value)}
+                placeholder="Template Name (e.g. Dubai Freezone Brochure)"
+                className="px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F141F] text-slate-900 dark:text-white"
+              />
+              <select
+                value={tplBrand}
+                onChange={(e) => setTplBrand(e.target.value)}
+                className="px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F141F] text-slate-900 dark:text-white"
+              >
+                <option value="Simply Biz">Simply Biz</option>
+                <option value="SimplyBizNest">SimplyBizNest</option>
+                <option value="VentureZone UAE">VentureZone UAE</option>
+              </select>
+            </div>
+
+            <input
+              type="text"
+              value={tplSubject}
+              onChange={(e) => setTplSubject(e.target.value)}
+              placeholder="Template Subject (supports {{companyName}}, {{leadCode}})"
+              className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F141F] text-slate-900 dark:text-white"
+            />
+
+            <textarea
+              rows={3}
+              value={tplBody}
+              onChange={(e) => setTplBody(e.target.value)}
+              placeholder="Template message body (supports {{contactName}}, {{companyName}}, {{service}}, {{jurisdiction}})..."
+              className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F141F] text-slate-900 dark:text-white"
+            />
+
+            {/* Template Attachment Uploader */}
+            <div className="space-y-1.5 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  Template Attachments ({tplAttachments.length}/5 · max 3 MB each)
+                </span>
+                <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[11px] font-medium cursor-pointer hover:bg-sky-500/20">
+                  <Paperclip className="w-3 h-3" />
+                  <span>{uploadingTplFile ? 'Uploading...' : 'Add Template Attachment'}</span>
+                  <input
+                    type="file"
+                    multiple
+                    disabled={uploadingTplFile || tplAttachments.length >= 5}
+                    onChange={handleUploadTemplateAttachment}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+              {tplAttachments.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {tplAttachments.map((att) => (
+                    <span
+                      key={att.docFileId}
+                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-slate-100 dark:bg-[#0F141F] border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200"
+                    >
+                      <FileText className="w-3 h-3 text-sky-500 shrink-0" />
+                      <span className="truncate max-w-[180px]">{att.fileName}</span>
+                      <span className="text-[10px] text-slate-400">{formatAttachmentBytes(att.fileSizeBytes)}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTplAttachments((prev) => prev.filter((item) => item.docFileId !== att.docFileId))
+                        }
+                        className="text-slate-400 hover:text-rose-500"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAddTemplate(false)}
+                className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingTemplate || uploadingTplFile}
+                onClick={handleSaveTemplate}
+                className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-medium disabled:opacity-60"
+              >
+                {savingTemplate ? 'Saving...' : editingTemplateId ? 'Update Template' : 'Save Template'}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div className="space-y-1">
@@ -2061,6 +2637,83 @@ export const LeadCommsTab: React.FC<LeadTabCommonProps> = ({
           />
         </div>
 
+        {/* Upload & Attach Documents Section */}
+        <div className="p-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-medium cursor-pointer">
+                <Upload className="w-3 h-3" />
+                <span>{uploadingEmailFile ? 'Uploading...' : 'Upload & Attach Document'}</span>
+                <input
+                  type="file"
+                  multiple
+                  disabled={!canWrite || uploadingEmailFile || attachments.length >= 5}
+                  onChange={handleUploadEmailAttachments}
+                  className="hidden"
+                />
+              </label>
+
+              {leadVaultDocs.length > 0 && (
+                <select
+                  defaultValue=""
+                  onChange={(e) => {
+                    handleAttachExistingLeadDoc(e.target.value);
+                    e.target.value = '';
+                  }}
+                  className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F141F] text-[11px] text-slate-700 dark:text-slate-200"
+                >
+                  <option value="">+ Attach from Lead Docs ({leadVaultDocs.length})</option>
+                  {leadVaultDocs.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.fileName || d.title}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={saveUploadsToLeadDocs}
+                onChange={(e) => setSaveUploadsToLeadDocs(e.target.checked)}
+                className="rounded border-slate-300 dark:border-slate-700"
+              />
+              <span>Also save upload to Formation &amp; Docs</span>
+            </label>
+          </div>
+
+          {attachments.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {attachments.map((att) => (
+                <span
+                  key={att.id}
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-slate-50 dark:bg-[#0F141F] border border-slate-200 dark:border-slate-700 text-[11px] text-slate-800 dark:text-slate-200"
+                >
+                  <Paperclip className="w-3 h-3 text-emerald-500 shrink-0" />
+                  <span className="truncate max-w-[180px]">{att.fileName}</span>
+                  <span className="text-[10px] text-slate-400">
+                    {att.sourceLabel}
+                    {att.fileSizeBytes ? ` · ${formatAttachmentBytes(att.fileSizeBytes)}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((prev) => prev.filter((item) => item.id !== att.id))}
+                    className="text-slate-400 hover:text-rose-500"
+                    aria-label={`Remove ${att.fileName}`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="text-[11px] text-slate-400">
+              Attach proposals, KYC checklists, brochures, or trade license copies (up to 5 files, 3 MB each).
+            </p>
+          )}
+        </div>
+
         {emailFeedback && (
           <div
             className={`p-2.5 rounded-md text-xs space-y-2 border ${
@@ -2088,11 +2741,15 @@ export const LeadCommsTab: React.FC<LeadTabCommonProps> = ({
         <div className="flex justify-end">
           <button
             type="submit"
-            disabled={!canWrite || sendingEmail}
+            disabled={!canWrite || sendingEmail || uploadingEmailFile}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium disabled:opacity-60"
           >
             <Send className="w-3.5 h-3.5" />
-            <span>{sendingEmail ? 'Sending...' : `Send as ${fromBrand}`}</span>
+            <span>
+              {sendingEmail
+                ? 'Sending...'
+                : `Send as ${fromBrand}${attachments.length > 0 ? ` (${attachments.length} file${attachments.length > 1 ? 's' : ''})` : ''}`}
+            </span>
           </button>
         </div>
       </form>

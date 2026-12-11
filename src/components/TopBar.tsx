@@ -30,7 +30,7 @@ interface TopBarProps {
 }
 
 const SECTION_TITLES: Record<NavSection, string> = {
-  pipeline: 'Deals Pipeline',
+  pipeline: 'Leads',
   summary: 'Websites & Channel Summary',
   forms: 'Website Forms & Google Ads',
   automations: 'Custom Automation Rules',

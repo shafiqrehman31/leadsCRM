@@ -153,7 +153,8 @@ service cloud.firestore {
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && data.phone is string && data.phone.size() >= 3 && data.phone.size() <= 40
         && data.stage in [
-          'new_lead', 'contacted', 'qualified', 'quotation_sent', 'negotiation', 'follow_up', 'lead_closed', 'lead_lost',
+          'new_lead', 'contacted', 'quote_sent', 'paid', 'docs_pending', 'pre_approval', 'signing', 'filed_with_authority', 'license_issued',
+          'qualified', 'quotation_sent', 'negotiation', 'follow_up', 'lead_closed', 'lead_lost',
           'not_answered', 'call_back', 'new_inquiry', 'discovery_kyc', 'proposal_sent', 'license_processing', 'closed_won', 'closed_lost'
         ]
         && data.dealValueAed is number && data.dealValueAed >= 0 && data.dealValueAed <= 100000000
@@ -401,6 +402,31 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidEmailTemplate(data) {
+      return data.keys().hasAll(['id', 'name', 'subject', 'body', 'createdByUid', 'createdByName', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'subject', 'body', 'fromBrand', 'attachments', 'createdByUid', 'createdByName', 'memberUids', 'ownerId', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 240
+        && data.body is string && data.body.size() >= 2 && data.body.size() <= 8000
+        && (!('fromBrand' in data) || (data.fromBrand is string && data.fromBrand.size() <= 80))
+        && (!('attachments' in data) || (
+          data.attachments is list
+          && data.attachments.size() <= 5
+          && (data.attachments.size() == 0 || (
+            data.attachments[0] is map
+            && data.attachments[0].keys().hasAll(['docFileId', 'fileName', 'mimeType', 'fileSizeBytes', 'storageUrl'])
+            && data.attachments[0].keys().hasOnly(['docFileId', 'fileName', 'mimeType', 'fileSizeBytes', 'storageUrl'])
+          ))
+        ))
+        && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && (!('memberUids' in data) || isBoundedStringList(data.memberUids, 30, 128))
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /test/connection {
@@ -469,7 +495,7 @@ service cloud.firestore {
             ])
           ) ||
           (
-            (existing().stage != 'closed_won' && existing().stage != 'closed_lost' && existing().stage != 'lead_closed' && existing().stage != 'lead_lost') &&
+            (existing().stage != 'license_issued' && existing().stage != 'closed_won' && existing().stage != 'closed_lost' && existing().stage != 'lead_closed' && existing().stage != 'lead_lost') &&
             canWriteLeadRole() &&
             (isWorkspaceMember(existing()) || isOwner(existing().assignedToUid)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -734,6 +760,33 @@ service cloud.firestore {
           ((isOwner(existing().recipientUid) || isOwner(existing().ownerId)) && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
         );
       allow delete: if isValidId(notificationId) && (isAdmin() || isOwner(existing().recipientUid) || isOwner(existing().ownerId));
+    }
+
+    match /email_templates/{templateId} {
+      allow get: if isValidId(templateId) && (isAdmin() || canWriteLeadRole() || isWorkspaceMember(existing()));
+      allow list: if isAdmin() || canWriteLeadRole() || (isSignedIn() && (existing().ownerId == request.auth.uid || request.auth.uid in existing().memberUids));
+      allow create: if isSignedIn()
+        && isValidId(templateId)
+        && isValidEmailTemplate(incoming())
+        && incoming().id == templateId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canWriteLeadRole();
+      allow update: if isSignedIn()
+        && isValidId(templateId)
+        && isValidEmailTemplate(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (canWriteLeadRole() && isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'subject', 'body', 'fromBrand', 'attachments', 'updatedAt']))
+        );
+      allow delete: if isValidId(templateId) && (isAdmin() || isOwner(existing().ownerId));
     }
   }
 }

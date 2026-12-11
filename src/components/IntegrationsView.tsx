@@ -1,11 +1,27 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, Check, Code2, Copy, Globe, KeyRound, Send, Webhook } from 'lucide-react';
+import {
+  Activity,
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Code2,
+  Copy,
+  ExternalLink,
+  Globe,
+  KeyRound,
+  Search,
+  Send,
+  Webhook,
+} from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db, getAuthBearerHeader } from '../lib/firebase';
 import {
   BusinessEntity,
   Lead,
+  PIPELINE_STAGES,
   classifyLeadSource,
+  generateLeadCode,
+  normalizeLeadStage,
 } from '../types/crm';
 
 interface IntegrationsViewProps {
@@ -67,6 +83,27 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const [whCampaign, setWhCampaign] = useState('dubai-company-formation-search');
   const [whGclid, setWhGclid] = useState('Cj0KCQiA-test-gclid-9842');
   const [testingWh, setTestingWh] = useState(false);
+
+  // Live Application Progress Tracker state (Simply Biz, SimplyBizNest, VentureZone UAE)
+  const [trackerCodeInput, setTrackerCodeInput] = useState('');
+  const [trackerLoading, setTrackerLoading] = useState(false);
+  const [trackerError, setTrackerError] = useState<string | null>(null);
+  const [trackerResult, setTrackerResult] = useState<{
+    trackingCode: string;
+    leadId: string;
+    entityId: string;
+    entityName: string;
+    websiteUrl: string;
+    companyName: string;
+    serviceRequired: string;
+    jurisdiction: string;
+    stage: string;
+    stageLabel: string;
+    stageIndex: number;
+    progressPct: number;
+    formationStatus: string;
+    updatedAt: string;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -133,7 +170,122 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const webhookBaseUrl = useUniversalEndpoint
     ? `${externalOrigin}/api/webhooks/leads`
     : `${externalOrigin}/api/webhooks/leads/${whEntitySlug}`;
+  const trackerApiUrl = `${externalOrigin}/api/tracker/status`;
   const secretPlaceholder = revealedSecret || 'YOUR_CRM_WEBHOOK_SECRET';
+
+  const TRACKED_PORTALS = [
+    { id: 'simply-biz', label: '1- Simply Biz', url: 'https://simply-biz.com/' },
+    { id: 'simplybiznest', label: '2- SimplyBizNest', url: 'https://simplybiznest.com/' },
+    { id: 'venturezone', label: '3- VentureZone UAE', url: 'https://venturezoneuae.com/' },
+  ];
+
+  const recentTrackedLeads = leads.slice(0, 6).map((l) => ({
+    code: l.leadCode || generateLeadCode(l.entityId, l.id),
+    companyName: l.companyName,
+    entityName: l.entityName,
+    stage: normalizeLeadStage(l.stage),
+  }));
+
+  const handleLookupTracker = async (rawCode?: string) => {
+    const code = (rawCode ?? trackerCodeInput).trim().toUpperCase();
+    if (!code) {
+      setTrackerError('Enter an application tracking code (e.g. SB-..., SBN-..., VZ-...).');
+      setTrackerResult(null);
+      return;
+    }
+    setTrackerCodeInput(code);
+    setTrackerLoading(true);
+    setTrackerError(null);
+    try {
+      let resp = await fetch(`/api/tracker/status?code=${encodeURIComponent(code)}`);
+      if (resp.status === 404) {
+        const localLead = leads.find(
+          (l) => (l.leadCode || generateLeadCode(l.entityId, l.id)).toUpperCase() === code
+        );
+        if (localLead) {
+          const headers = await getAuthBearerHeader();
+          await fetch('/api/tracker/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({
+              items: [
+                {
+                  id: localLead.id,
+                  leadCode: code,
+                  entityId: localLead.entityId,
+                  entityName: localLead.entityName,
+                  companyName: localLead.companyName,
+                  serviceRequired: localLead.serviceRequired || localLead.serviceType || 'Company Formation',
+                  jurisdiction: localLead.jurisdiction,
+                  stage: localLead.stage,
+                  formationStatus: localLead.formationStatus || '',
+                },
+              ],
+            }),
+          });
+          resp = await fetch(`/api/tracker/status?code=${encodeURIComponent(code)}`);
+        }
+      }
+      const data = (await resp.json().catch(() => ({}))) as {
+        found?: boolean;
+        tracking?: typeof trackerResult;
+        error?: string;
+      };
+      if (resp.ok && data.found && data.tracking) {
+        setTrackerResult(data.tracking);
+      } else {
+        setTrackerResult(null);
+        setTrackerError(data.error || `No application found for "${code}".`);
+      }
+    } catch (err) {
+      setTrackerResult(null);
+      setTrackerError(err instanceof Error ? err.message : 'Unable to reach Live Application Progress Tracker API.');
+    } finally {
+      setTrackerLoading(false);
+    }
+  };
+
+  const trackerWidgetSnippet = `<!-- Live Application Progress Tracker Widget for Simply Biz, SimplyBizNest & VentureZone UAE -->
+<div id="crm-app-tracker" style="max-width:720px;font-family:system-ui,sans-serif;border:1px solid #e2e8f0;border-radius:12px;padding:16px">
+  <form id="crm-tracker-form" style="display:flex;gap:8px;flex-wrap:wrap">
+    <input id="crm-tracker-code" placeholder="Enter Tracking Code (e.g. SB-..., SBN-..., VZ-...)" required style="flex:1;min-width:220px;padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px" />
+    <button type="submit" style="padding:10px 16px;background:#059669;color:#fff;border:0;border-radius:8px;font-weight:600;cursor:pointer">Track Status</button>
+  </form>
+  <div id="crm-tracker-result" style="margin-top:14px;font-size:13px;color:#334155"></div>
+</div>
+<script>
+(function () {
+  var API_BASE = "${trackerApiUrl}";
+  var form = document.getElementById("crm-tracker-form");
+  var input = document.getElementById("crm-tracker-code");
+  var out = document.getElementById("crm-tracker-result");
+  form.addEventListener("submit", async function (e) {
+    e.preventDefault();
+    var code = (input.value || "").trim().toUpperCase();
+    if (!code) return;
+    out.textContent = "Checking live pipeline status...";
+    try {
+      var res = await fetch(API_BASE + "?code=" + encodeURIComponent(code));
+      var data = await res.json();
+      if (!res.ok || !data.found) {
+        out.textContent = data.error || "Tracking code not found.";
+        return;
+      }
+      var t = data.tracking;
+      var steps = (data.stages || []).map(function (st, idx) {
+        var done = idx <= t.stageIndex;
+        return '<li style="padding:4px 0;color:' + (done ? "#047857" : "#94a3b8") + ';font-weight:' + (idx === t.stageIndex ? "700" : "500") + '">' +
+          (idx + 1) + ". " + st.label + (idx === t.stageIndex ? " (Current)" : "") + "</li>";
+      }).join("");
+      out.innerHTML = '<div><strong>' + t.companyName + '</strong> · ' + t.entityName + ' (' + t.progressPct + '%)</div>' +
+        '<div style="margin:6px 0">Current Stage: <strong>' + t.stageLabel + '</strong>' + (t.formationStatus ? ' · ' + t.formationStatus : '') + '</div>' +
+        '<ol style="margin:8px 0 0 18px;padding:0">' + steps + '</ol>';
+    } catch (err) {
+      out.textContent = "Unable to connect to tracker service.";
+    }
+  });
+})();
+</script>`;
 
   const jsFormSnippet = `<!-- Paste before </body> on ${useUniversalEndpoint ? 'all 3 websites (auto-detects site)' : whEntitySlug} -->
 <script>
@@ -928,6 +1080,197 @@ async function sendLeadToCRM(form) {
               : snippetTab === 'html'
               ? htmlFormSnippet
               : curlSnippet}
+          </pre>
+        </div>
+      </div>
+
+      {/* Live Application Progress Tracker (Simply Biz, SimplyBizNest, VentureZone UAE) */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+          <div className="flex items-start gap-2.5">
+            <Activity className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Live Application Progress Tracker (9 Stages)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Real-time application milestone tracker synced to your pipeline for Simply Biz, SimplyBizNest, and VentureZone UAE (excluding Qualified).
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => copyValue('tracker-api', `${trackerApiUrl}?code=TRACKING_CODE`)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 self-start lg:self-auto"
+          >
+            {copiedKey === 'tracker-api' ? (
+              <Check className="w-3.5 h-3.5 text-emerald-500" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            <span>{copiedKey === 'tracker-api' ? 'Copied API URL' : 'Copy Tracker API URL'}</span>
+          </button>
+        </div>
+
+        {/* Connected Portals */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {TRACKED_PORTALS.map((portal) => {
+            const count = leads.filter((l) => l.entityId === portal.id).length;
+            return (
+              <a
+                key={portal.id}
+                href={portal.url}
+                target="_blank"
+                rel="noreferrer"
+                className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F141F] hover:border-emerald-500/60 transition-colors flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                    {portal.label}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                    {portal.url} · {count} tracked
+                  </div>
+                </div>
+                <ExternalLink className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              </a>
+            );
+          })}
+        </div>
+
+        {/* Live Tracking Code Lookup */}
+        <div className="space-y-3">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleLookupTracker();
+            }}
+            className="flex flex-col sm:flex-row gap-2"
+          >
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={trackerCodeInput}
+                onChange={(e) => setTrackerCodeInput(e.target.value)}
+                placeholder="Enter Tracking Code (e.g. SB-..., SBN-..., VZ-...)"
+                className="w-full pl-9 pr-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161E2E] text-slate-900 dark:text-white"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={trackerLoading}
+              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium disabled:opacity-60 shrink-0"
+            >
+              {trackerLoading ? 'Checking...' : 'Check Live Status'}
+            </button>
+          </form>
+
+          {recentTrackedLeads.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">Quick preview:</span>
+              {recentTrackedLeads.map((item) => (
+                <button
+                  key={item.code}
+                  type="button"
+                  onClick={() => handleLookupTracker(item.code)}
+                  className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F141F] text-[11px] font-mono text-slate-700 dark:text-slate-300 hover:border-emerald-500"
+                >
+                  {item.code} · {item.companyName}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {trackerError && (
+            <div className="p-3 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs text-rose-700 dark:text-rose-300">
+              {trackerError}
+            </div>
+          )}
+
+          {trackerResult && (
+            <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                      {trackerResult.trackingCode}
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <a
+                      href={trackerResult.websiteUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-sky-600 dark:text-sky-400 hover:underline font-medium"
+                    >
+                      {trackerResult.entityName}
+                    </a>
+                  </div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white mt-0.5">
+                    {trackerResult.companyName} — {trackerResult.serviceRequired} ({trackerResult.jurisdiction})
+                  </h3>
+                </div>
+                <div className="text-right">
+                  <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                    {trackerResult.stageLabel}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    Step {trackerResult.stageIndex + 1} / {PIPELINE_STAGES.length} · {trackerResult.progressPct}%
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-9 gap-2">
+                {PIPELINE_STAGES.map((st, idx) => {
+                  const completed = idx < trackerResult.stageIndex;
+                  const current = idx === trackerResult.stageIndex;
+                  return (
+                    <div
+                      key={st.id}
+                      className={`p-2 rounded-lg border text-[11px] space-y-1 ${
+                        current
+                          ? 'border-emerald-500 bg-emerald-500/15 text-slate-900 dark:text-white font-semibold'
+                          : completed
+                          ? 'border-emerald-500/40 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-mono">{idx + 1}</span>
+                        {(completed || current) && (
+                          <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
+                        )}
+                      </div>
+                      <div className="truncate">{st.shortLabel}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Embeddable Live Tracker Widget Snippet */}
+        <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Code2 className="w-4 h-4 text-slate-500" />
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Website Tracker Embed Widget (for Simply Biz, SimplyBizNest &amp; VentureZone UAE)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => copyValue('tracker-widget', trackerWidgetSnippet)}
+              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:underline"
+            >
+              {copiedKey === 'tracker-widget' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedKey === 'tracker-widget' ? 'Copied' : 'Copy Tracker Widget'}</span>
+            </button>
+          </div>
+          <pre className="p-3.5 rounded-lg bg-slate-900 text-slate-200 font-mono text-[11px] overflow-x-auto leading-relaxed">
+            {trackerWidgetSnippet}
           </pre>
         </div>
       </div>

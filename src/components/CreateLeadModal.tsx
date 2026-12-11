@@ -222,12 +222,13 @@ function diagnoseLeadRuleFailures(record: Lead, leadId: string, authUid?: string
   checkEnum('stage', record.stage, [
     'new_lead',
     'contacted',
-    'qualified',
-    'quotation_sent',
-    'negotiation',
-    'follow_up',
-    'lead_closed',
-    'lead_lost',
+    'quote_sent',
+    'paid',
+    'docs_pending',
+    'pre_approval',
+    'signing',
+    'filed_with_authority',
+    'license_issued',
   ]);
   checkEnum('department', record.department, [
     'Sales & Advisory',

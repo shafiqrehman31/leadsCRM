@@ -42,6 +42,7 @@ import {
   BusinessEntity,
   BusinessActivityOption,
   ComplianceDocument,
+  EmailTemplate,
   FollowUpTask,
   Lead,
   LeadActivity,
@@ -67,7 +68,6 @@ function WorkspaceApp() {
 
   const [darkMode, setDarkMode] = useState(true);
   const [activeSection, setActiveSection] = useState<NavSection>('pipeline');
-  const [selectedEntityId, setSelectedEntityId] = useState<string>('all');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [quickLeadSignal, setQuickLeadSignal] = useState(0);
   const [pipelineSourceFilter, setPipelineSourceFilter] = useState<'all' | 'google_ads' | 'organic'>('all');
@@ -86,11 +86,13 @@ function WorkspaceApp() {
   const [notifications, setNotifications] = useState<PushNotificationItem[]>([]);
   const [usersList, setUsersList] = useState<UserPrivateProfile[]>([]);
   const [accessGrants, setAccessGrants] = useState<AccessGrant[]>([]);
+  const [emailTemplates, setEmailTemplates] = useState<EmailTemplate[]>([]);
   const [webhookSyncError, setWebhookSyncError] = useState<string | null>(null);
   const [firestoreWarning, setFirestoreWarning] = useState<string | null>(null);
   const [leadsListenerSettled, setLeadsListenerSettled] = useState(false);
 
   const lastSyncSigRef = useRef<string>('');
+  const lastTrackerSigRef = useRef<string>('');
   const drainingRef = useRef(false);
   const isOnline = useOnlineStatus();
   const { permission, requestPermission, dispatchNotification, markAsRead } = usePushNotifications(
@@ -114,6 +116,7 @@ function WorkspaceApp() {
       setLeadsListenerSettled(false);
       setEntities([]);
       setLeads([]);
+      setEmailTemplates([]);
       setUserProfile(null);
       setMyAccessGrant(null);
       setHasAdminRecord(false);
@@ -598,6 +601,62 @@ function WorkspaceApp() {
     return Array.from(set);
   }, [entities, usersList, accessGrants, effectiveRole, user?.email]);
 
+  // Subscribe to custom email templates
+  useEffect(() => {
+    if (!authReady || !user || seeding) return;
+    if (isSuperAdmin || permissions.writeLeads) {
+      const unsub = onSnapshot(
+        collection(db, 'email_templates'),
+        (snap) => setEmailTemplates(snap.docs.map((d) => d.data() as EmailTemplate)),
+        () => {}
+      );
+      return () => unsub();
+    }
+    const unsub = onSnapshot(
+      query(collection(db, 'email_templates'), where('memberUids', 'array-contains', user.uid)),
+      (snap) => setEmailTemplates(snap.docs.map((d) => d.data() as EmailTemplate)),
+      () => {}
+    );
+    return () => unsub();
+  }, [authReady, user, seeding, isSuperAdmin, permissions.writeLeads]);
+
+  // Sync lead pipeline stages to Live Application Progress Tracker API (debounced)
+  useEffect(() => {
+    if (!authReady || !user || seeding || scopedLeads.length === 0) return;
+
+    const payloadItems = scopedLeads.slice(0, 250).map((l) => ({
+      id: l.id,
+      leadCode: l.leadCode || generateLeadCode(l.entityId, l.id),
+      entityId: l.entityId,
+      entityName: l.entityName,
+      companyName: l.companyName,
+      serviceRequired: l.serviceRequired || l.serviceType || 'Company Formation',
+      jurisdiction: l.jurisdiction,
+      stage: l.stage,
+      formationStatus: l.formationStatus || '',
+    }));
+    const sig = JSON.stringify(payloadItems.map((i) => `${i.leadCode}:${i.stage}:${i.formationStatus}`));
+    if (sig === lastTrackerSigRef.current) return;
+
+    const timer = setTimeout(async () => {
+      try {
+        const headers = await getAuthBearerHeader();
+        const resp = await fetch('/api/tracker/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ items: payloadItems }),
+        });
+        if (resp.ok) {
+          lastTrackerSigRef.current = sig;
+        }
+      } catch {
+        // Non-blocking background sync
+      }
+    }, 900);
+
+    return () => clearTimeout(timer);
+  }, [authReady, user, seeding, scopedLeads]);
+
   // Drain pending external website / Google Ads webhook leads into Firestore + execute automations
   useEffect(() => {
     if (!authReady || !user || seeding || scopedEntities.length === 0 || !permissions.writeLeads) return;
@@ -799,9 +858,6 @@ function WorkspaceApp() {
       <Sidebar
         activeSection={activeSection}
         onSelectSection={setActiveSection}
-        entities={scopedEntities}
-        selectedEntityId={selectedEntityId}
-        onSelectEntity={setSelectedEntityId}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -907,8 +963,7 @@ function WorkspaceApp() {
                   followups={followups}
                   documents={documents}
                   leadActivities={leadActivities}
-                  selectedEntityId={selectedEntityId}
-                  onSelectEntity={setSelectedEntityId}
+                  emailTemplates={emailTemplates}
                   userUid={user.uid}
                   userEmail={user.email || ''}
                   userName={user.displayName || user.email || 'Advisor'}
@@ -926,8 +981,6 @@ function WorkspaceApp() {
                 <DashboardView
                   entities={scopedEntities}
                   leads={scopedLeads}
-                  selectedEntityId={selectedEntityId}
-                  onSelectEntity={setSelectedEntityId}
                   onOpenPipeline={(source) => {
                     setPipelineSourceFilter(source || 'all');
                     setActiveSection('pipeline');
@@ -945,8 +998,7 @@ function WorkspaceApp() {
                   userName={user.displayName || user.email || 'Advisor'}
                   canManageIntegrations={permissions.manageIntegrations}
                   onNotify={dispatchNotification}
-                  onOpenPipelineLeads={(entityId, source) => {
-                    setSelectedEntityId(entityId);
+                  onOpenPipelineLeads={(_entityId, source) => {
                     setPipelineSourceFilter(source);
                     setActiveSection('pipeline');
                   }}
@@ -959,7 +1011,7 @@ function WorkspaceApp() {
                   automations={automations}
                   leads={scopedLeads}
                   teamMembers={teamMembers}
-                  selectedEntityId={selectedEntityId}
+                  selectedEntityId="all"
                   userUid={user.uid}
                   canManageAutomations={permissions.manageAutomations}
                   onNotify={dispatchNotification}

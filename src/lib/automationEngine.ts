@@ -58,7 +58,7 @@ export async function runMatchingAutomations(params: {
 
     const triggerMatches =
       rule.trigger === trigger ||
-      (trigger === 'stage_changed' && normStage === 'lead_closed' && rule.trigger === 'deal_won');
+      (trigger === 'stage_changed' && normStage === 'license_issued' && rule.trigger === 'deal_won');
     if (!triggerMatches) return false;
 
     if (rule.targetStage && rule.targetStage !== 'all' && rule.targetStage !== normStage) {
