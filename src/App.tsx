@@ -681,6 +681,7 @@ function WorkspaceApp() {
         const data = (await resp.json()) as {
           items?: Array<{
             receiptId: string;
+            receivedAt?: string;
             entitySlug: string;
             normalizedLead: {
               leadCode?: string;
@@ -714,7 +715,11 @@ function WorkspaceApp() {
             const entityObj =
               scopedEntities.find((e) => e.slug === item.entitySlug) || scopedEntities[0];
             if (!entityObj) continue;
-            const leadId = `lead_${item.receiptId}`;
+            const parsedReceivedMs = item.receivedAt ? Date.parse(item.receivedAt) : NaN;
+            const fallbackTs = Number.isFinite(parsedReceivedMs) ? parsedReceivedMs : Date.now();
+            const leadId = /\d{12,14}/.test(item.receiptId)
+              ? `lead_${item.receiptId}`
+              : `lead_${fallbackTs}_${item.receiptId}`;
             const memberUids = Array.from(
               new Set([...(entityObj.memberUids || []), user.uid].filter((v) => typeof v === 'string' && v.trim().length > 0))
             )
@@ -792,8 +797,8 @@ function WorkspaceApp() {
             });
             ackIds.push(item.receiptId);
             dispatchNotification({
-              title: `New Website Lead (${leadCode}): ${newLead.companyName}`,
-              message: `${newLead.sourceChannel} -> ${entityObj.name}`,
+              title: `New Website Lead (${leadCode}): ${newLead.contactName}`,
+              message: `${newLead.companyName} · ${newLead.sourceChannel} -> ${entityObj.name}`,
               type: 'lead',
               entityId: entityObj.id,
             });

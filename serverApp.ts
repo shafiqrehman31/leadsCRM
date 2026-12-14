@@ -1843,7 +1843,7 @@ export function createApiApp() {
       return;
     }
 
-    const receiptId = `wh_${crypto.randomBytes(6).toString('hex')}`;
+    const receiptId = `wh_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const item: QueuedLeadItem = {
       receiptId,
       receivedAt: new Date().toISOString(),

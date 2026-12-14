@@ -124,14 +124,22 @@ function parseLeadReference(lead: Lead, entities: BusinessEntity[]): {
 function getLeadSortTimeMs(lead: Lead): number {
   const parseTs = (val: unknown): number => {
     if (!val) return 0;
+    if (val instanceof Date) {
+      const ms = val.getTime();
+      return Number.isFinite(ms) ? ms : 0;
+    }
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return val;
+    }
     if (typeof val === 'object' && val !== null) {
-      const maybe = val as { toMillis?: () => number; seconds?: number };
+      const maybe = val as { toMillis?: () => number; seconds?: number; _seconds?: number };
       if (typeof maybe.toMillis === 'function') {
         const ms = maybe.toMillis();
         if (Number.isFinite(ms)) return ms;
       }
-      if (typeof maybe.seconds === 'number' && Number.isFinite(maybe.seconds)) {
-        return maybe.seconds * 1000;
+      const secs = typeof maybe.seconds === 'number' ? maybe.seconds : maybe._seconds;
+      if (typeof secs === 'number' && Number.isFinite(secs)) {
+        return secs * 1000;
       }
     }
     if (typeof val === 'string') {
@@ -152,6 +160,21 @@ function getLeadSortTimeMs(lead: Lead): number {
     if (Number.isFinite(num)) return num;
   }
   return 0;
+}
+
+function formatLeadSecondaryLabel(lead: Lead): string {
+  const activity = (lead.businessActivity || '').trim();
+  const company = (lead.companyName || '').trim();
+  const contact = (lead.contactName || '').trim().toLowerCase();
+  const genericInquiry = contact ? `${contact} inquiry` : '';
+
+  if (company && (!genericInquiry || company.toLowerCase() !== genericInquiry)) {
+    if (activity && !company.toLowerCase().includes(activity.toLowerCase())) {
+      return `${company} · ${activity}`;
+    }
+    return company;
+  }
+  return activity || company || 'Website Inquiry';
 }
 
 export const PipelineView: React.FC<PipelineViewProps> = ({
@@ -512,7 +535,8 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
       {savedBanner && (
         <div className="px-4 py-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-xs text-emerald-800 dark:text-emerald-300 flex flex-wrap items-center justify-between gap-2">
           <span>
-            Lead <strong className="font-mono">{savedBanner.leadCode}</strong> ({savedBanner.companyName}) saved to{' '}
+            Lead <strong className="font-mono">{savedBanner.leadCode}</strong> —{' '}
+            <strong>{savedBanner.contactName}</strong> ({formatLeadSecondaryLabel(savedBanner)}) saved to{' '}
             <strong>{savedBanner.entityName}</strong>.
           </span>
           <div className="flex items-center gap-2">
@@ -680,6 +704,8 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                         const ref = parseLeadReference(lead, entities);
                         const locked = isLeadLocked(lead);
                         const isDragging = draggedLeadId === lead.id;
+                        const isNewLead = stage.id === 'new_lead';
+                        const secondaryLabel = formatLeadSecondaryLabel(lead);
                         const displayCode = resolveLeadTrackingCode(lead);
                         const openTaskCount = followups.filter(
                           (f) => f.leadId === lead.id && f.status !== 'completed'
@@ -700,12 +726,14 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                               setDragOverStage(null);
                             }}
                             onClick={() => handleOpenLead(lead)}
-                            className={`p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] hover:border-emerald-500/60 cursor-pointer transition-all space-y-2 ${
-                              isDragging ? 'opacity-50' : ''
-                            }`}
+                            className={`p-3.5 rounded-lg border cursor-pointer transition-all space-y-2 ${
+                              isNewLead
+                                ? 'border-emerald-500/40 dark:border-emerald-500/35 border-l-4 border-l-emerald-500 bg-emerald-500/[0.04] dark:bg-emerald-500/[0.06] hover:border-emerald-500'
+                                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] hover:border-emerald-500/60'
+                            } ${isDragging ? 'opacity-50' : ''}`}
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
+                              <div className="min-w-0 space-y-0.5">
                                 <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-500 dark:text-slate-400">
                                   <span>{displayCode}</span>
                                   {lead.leadTemperature && (
@@ -723,11 +751,20 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                                     </span>
                                   )}
                                 </div>
-                                <h4 className="text-sm font-semibold text-slate-900 dark:text-white leading-snug truncate">
-                                  {lead.companyName}
+                                <h4
+                                  className={`leading-snug truncate ${
+                                    isNewLead
+                                      ? 'inline-block max-w-full px-1.5 py-0.5 -mx-1.5 rounded bg-emerald-500/15 dark:bg-emerald-400/15 text-sm font-bold text-emerald-800 dark:text-emerald-200'
+                                      : 'text-sm font-semibold text-slate-900 dark:text-white'
+                                  }`}
+                                >
+                                  {lead.contactName}
                                 </h4>
-                                <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
-                                  {lead.contactName} · {lead.phone}
+                                <p className="text-xs font-normal text-slate-400 dark:text-slate-500 leading-snug truncate">
+                                  {secondaryLabel}
+                                </p>
+                                <p className="text-[11px] font-normal text-slate-400 dark:text-slate-500 truncate">
+                                  {lead.phone}
                                 </p>
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
@@ -735,7 +772,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                                   <button
                                     type="button"
                                     title="Delete lead (Super Admin)"
-                                    aria-label={`Delete ${lead.companyName}`}
+                                    aria-label={`Delete ${lead.contactName}`}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setDeleteError(null);
@@ -832,6 +869,8 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                 ) : (
                   filteredLeads.map((lead) => {
                     const normStage = normalizeLeadStage(lead.stage);
+                    const isNewLead = normStage === 'new_lead';
+                    const secondaryLabel = formatLeadSecondaryLabel(lead);
                     const stageObj = PIPELINE_STAGES.find((s) => s.id === normStage);
                     const ref = parseLeadReference(lead, entities);
                     const displayCode = resolveLeadTrackingCode(lead);
@@ -840,15 +879,27 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                       <tr
                         key={lead.id}
                         onClick={() => handleOpenLead(lead)}
-                        className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer transition-colors"
+                        className={`cursor-pointer transition-colors ${
+                          isNewLead
+                            ? 'bg-emerald-500/[0.03] dark:bg-emerald-500/[0.04] hover:bg-emerald-500/[0.07] dark:hover:bg-emerald-500/[0.08]'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        }`}
                       >
-                        <td className="py-3 px-4">
+                        <td className={`py-3 px-4 ${isNewLead ? 'border-l-2 border-l-emerald-500' : ''}`}>
                           <div className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
                             {displayCode}
                           </div>
-                          <div className="font-medium text-slate-900 dark:text-white">{lead.companyName}</div>
-                          <div className="text-xs text-slate-500 dark:text-slate-400">
-                            {lead.contactName} · {lead.phone}
+                          <div
+                            className={
+                              isNewLead
+                                ? 'inline-block px-1.5 py-0.5 -mx-1.5 rounded bg-emerald-500/15 dark:bg-emerald-400/15 font-bold text-emerald-800 dark:text-emerald-200'
+                                : 'font-semibold text-slate-900 dark:text-white'
+                            }
+                          >
+                            {lead.contactName}
+                          </div>
+                          <div className="text-xs font-normal text-slate-400 dark:text-slate-500">
+                            {secondaryLabel} · {lead.phone}
                           </div>
                         </td>
                         <td className="py-3 px-4 text-xs">
@@ -959,11 +1010,19 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                           </a>
                         </div>
 
-                        <h3 className="font-display text-xl font-semibold text-slate-900 dark:text-white truncate">
-                          {activeLead.companyName}
+                        <h3
+                          className={`font-display text-xl font-bold truncate ${
+                            normalizeLeadStage(activeLead.stage) === 'new_lead'
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-slate-900 dark:text-white'
+                          }`}
+                        >
+                          {activeLead.contactName}
                         </h3>
+                        <p className="text-sm font-normal text-slate-400 dark:text-slate-500 truncate">
+                          {formatLeadSecondaryLabel(activeLead)}
+                        </p>
                         <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-300">
-                          <span className="font-medium">{activeLead.contactName}</span>
                           <span className="inline-flex items-center gap-1">
                             <Phone className="w-3 h-3" />
                             {activeLead.phone}
@@ -1259,9 +1318,9 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   This permanently deletes{' '}
                   <strong className="text-slate-800 dark:text-slate-200">
-                    {leadToDelete.companyName}
+                    {leadToDelete.contactName}
                   </strong>{' '}
-                  ({resolveLeadTrackingCode(leadToDelete)}) from{' '}
+                  ({formatLeadSecondaryLabel(leadToDelete)} · {resolveLeadTrackingCode(leadToDelete)}) from{' '}
                   <strong>{leadToDelete.entityName}</strong>.
                 </p>
               </div>
