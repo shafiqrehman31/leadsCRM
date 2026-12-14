@@ -1635,47 +1635,53 @@ function extractBareEmail(raw: string): string {
   return (match ? match[1] : raw).trim();
 }
 
-function resolveBrandEmailIdentity(brand?: string, senderEmailOverride?: string) {
-  const cleanBrand = sanitizeText(brand, 80) || 'Simply Biz';
+function sanitizeDisplayName(name: string): string {
+  return name.replace(/[\r\n<>",;]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
 
-  const overrideBare = extractBareEmail(sanitizeText(senderEmailOverride, 160));
-  if (overrideBare && isSimplyBizDomainEmail(overrideBare)) {
-    const emailLower = overrideBare.toLowerCase();
-    return {
-      fromName: cleanBrand,
-      fromEmail: emailLower,
-      formattedFrom: `${cleanBrand} <${emailLower}>`,
-    };
+function resolveBrandEmailIdentity(
+  brand?: string,
+  senderEmailOverride?: string,
+  loggedInEmail?: string,
+  senderDisplayName?: string
+) {
+  const cleanBrand = sanitizeDisplayName(sanitizeText(brand, 80)) || 'Simply Biz';
+  const loggedInBare = extractBareEmail(sanitizeText(loggedInEmail, 160)).toLowerCase();
+  const loggedInIsSimplyBiz = isSimplyBizDomainEmail(loggedInBare);
+
+  const overrideBare = extractBareEmail(sanitizeText(senderEmailOverride, 160)).toLowerCase();
+  const overrideIsGenericInfo = overrideBare === 'info@simply-biz.com';
+
+  let resolvedEmail = '';
+  if (overrideBare && isSimplyBizDomainEmail(overrideBare) && !(overrideIsGenericInfo && loggedInIsSimplyBiz && loggedInBare !== 'info@simply-biz.com')) {
+    resolvedEmail = overrideBare;
+  } else if (loggedInIsSimplyBiz) {
+    resolvedEmail = loggedInBare;
+  } else {
+    const configuredFrom = sanitizeText(process.env.SIMPLY_BIZ_FROM_EMAIL, 160);
+    const extracted = configuredFrom ? extractBareEmail(configuredFrom).toLowerCase() : '';
+    const smtpUser = sanitizeText(process.env.SMTP_USER, 160).toLowerCase();
+    if (extracted && isSimplyBizDomainEmail(extracted)) {
+      resolvedEmail = extracted;
+    } else if (smtpUser && isSimplyBizDomainEmail(smtpUser)) {
+      resolvedEmail = smtpUser;
+    } else {
+      resolvedEmail = 'info@simply-biz.com';
+    }
   }
 
-  const configuredFrom = sanitizeText(process.env.SIMPLY_BIZ_FROM_EMAIL, 160);
-  if (configuredFrom) {
-    const extracted = extractBareEmail(configuredFrom);
-    const enforcedEmail = isSimplyBizDomainEmail(extracted)
-      ? extracted.toLowerCase()
-      : 'info@simply-biz.com';
-    return {
-      fromName: cleanBrand,
-      fromEmail: enforcedEmail,
-      formattedFrom: `${cleanBrand} <${enforcedEmail}>`,
-    };
-  }
+  const cleanPersonName = sanitizeDisplayName(sanitizeText(senderDisplayName, 80));
+  const displayLabel =
+    cleanPersonName &&
+    resolvedEmail !== 'info@simply-biz.com' &&
+    !cleanBrand.toLowerCase().includes(cleanPersonName.toLowerCase())
+      ? `${cleanPersonName} - ${cleanBrand}`
+      : cleanBrand;
 
-  const smtpUser = sanitizeText(process.env.SMTP_USER, 160);
-  if (smtpUser && isSimplyBizDomainEmail(smtpUser)) {
-    const emailLower = smtpUser.toLowerCase();
-    return {
-      fromName: cleanBrand,
-      fromEmail: emailLower,
-      formattedFrom: `${cleanBrand} <${emailLower}>`,
-    };
-  }
-
-  const defaultAddr = 'info@simply-biz.com';
   return {
-    fromName: cleanBrand,
-    fromEmail: defaultAddr,
-    formattedFrom: `${cleanBrand} <${defaultAddr}>`,
+    fromName: displayLabel,
+    fromEmail: resolvedEmail,
+    formattedFrom: `${displayLabel} <${resolvedEmail}>`,
   };
 }
 
@@ -2122,7 +2128,7 @@ export function createApiApp() {
   });
 
   // --- Direct Email (as Simply Biz) & Call Communications ---
-  app.get('/api/communications/status', requireAuth, (_req, res) => {
+  app.get('/api/communications/status', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const hasResend = Boolean((process.env.RESEND_API_KEY || '').trim());
     const hasSmtp = Boolean(
       (process.env.SMTP_HOST || '').trim() &&
@@ -2134,13 +2140,14 @@ export function createApiApp() {
         (process.env.TWILIO_AUTH_TOKEN || '').trim() &&
         (process.env.TWILIO_FROM_NUMBER || '').trim()
     );
-    const identity = resolveBrandEmailIdentity('Simply Biz');
+    const identity = resolveBrandEmailIdentity('Simply Biz', undefined, req.authUser?.email);
 
     res.json({
       emailConfigured: hasResend || hasSmtp,
       emailProvider: hasResend ? 'resend' : hasSmtp ? 'smtp' : 'none',
       defaultFromName: identity.fromName,
       defaultFromEmail: identity.fromEmail,
+      loggedInUserEmail: req.authUser?.email || '',
       callConfigured: hasTwilio,
       callProvider: hasTwilio ? 'twilio' : 'tel_dialer',
     });
@@ -2273,7 +2280,7 @@ export function createApiApp() {
 
   app.get('/api/communications/signature', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const uid = req.authUser?.uid || '';
-    const sig = await loadStoredSignature([uid ? `user_${uid}` : '', 'shared_simply_biz'].filter(Boolean));
+    const sig = uid ? await loadStoredSignature([`user_${uid}`]) : null;
     res.json({ signature: sig });
   });
 
@@ -2319,7 +2326,7 @@ export function createApiApp() {
     };
 
     await saveStoredSignature(`user_${uid}`, sigRecord);
-    if (body.shareWithTeam !== false) {
+    if (body.shareWithTeam === true) {
       await saveStoredSignature('shared_simply_biz', sigRecord);
     }
 
@@ -2328,7 +2335,7 @@ export function createApiApp() {
 
   app.delete('/api/communications/signature', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const uid = req.authUser?.uid || 'default';
-    await deleteStoredSignature([`user_${uid}`, 'shared_simply_biz']);
+    await deleteStoredSignature([`user_${uid}`]);
     res.json({ deleted: true });
   });
 
@@ -2351,6 +2358,8 @@ export function createApiApp() {
     text: string;
     fromBrand?: string;
     fromEmail?: string;
+    loggedInEmail?: string;
+    senderName?: string;
     replyTo?: string;
     attachments?: EmailAttachmentPayload[];
     inlineSignature?: InlineSignaturePayload;
@@ -2363,7 +2372,12 @@ export function createApiApp() {
     error?: string;
     statusCode?: number;
   }> {
-    const identity = resolveBrandEmailIdentity(params.fromBrand, params.fromEmail);
+    const identity = resolveBrandEmailIdentity(
+      params.fromBrand,
+      params.fromEmail,
+      params.loggedInEmail,
+      params.senderName
+    );
     const emailAttachments = params.attachments || [];
     const hasInlineImg = Boolean(params.inlineSignature?.base64);
     const plainTextOut = params.inlineSignature?.textNote
@@ -2529,7 +2543,11 @@ export function createApiApp() {
     const messageText = sanitizeText(body.body, 8000);
     const senderBrand = sanitizeText(body.fromBrand, 80) || 'Simply Biz';
     const rawFromEmail = sanitizeText(body.fromEmail, 160);
-    const replyTo = sanitizeText(body.replyTo || req.authUser?.email, 160);
+    const senderName = sanitizeText(body.senderName, 80);
+    const replyTo = sanitizeText(
+      body.replyTo || (isSimplyBizDomainEmail(req.authUser?.email || '') ? req.authUser?.email : ''),
+      160
+    );
 
     if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
       res.status(400).json({ error: 'Please provide a valid recipient email address.' });
@@ -2600,7 +2618,7 @@ export function createApiApp() {
         textNote: sanitizeText(rawSig.textNote, 600),
       };
     } else if (body.useSavedSignature === true && req.authUser?.uid) {
-      const saved = await loadStoredSignature([`user_${req.authUser.uid}`, 'shared_simply_biz']);
+      const saved = await loadStoredSignature([`user_${req.authUser.uid}`]);
       if (saved && (saved.base64Data || saved.textNote)) {
         inlineSignature = {
           fileName: saved.fileName || 'signature.jpg',
@@ -2618,7 +2636,9 @@ export function createApiApp() {
       text: messageText,
       fromBrand: senderBrand,
       fromEmail: isSimplyBizDomainEmail(rawFromEmail) ? rawFromEmail : undefined,
-      replyTo,
+      loggedInEmail: req.authUser?.email,
+      senderName: senderName || undefined,
+      replyTo: replyTo || undefined,
       attachments: resolvedAttachments,
       inlineSignature,
     });

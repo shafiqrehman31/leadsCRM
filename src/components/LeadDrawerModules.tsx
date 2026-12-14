@@ -1776,15 +1776,14 @@ interface EmailSignatureConfig {
   updatedAt?: string;
 }
 
-const LOCAL_SIG_SHARED_KEY = 'emirates_crm_email_signature_v1:shared';
-
 function getLocalSigKey(uid: string): string {
   return `emirates_crm_email_signature_v1:${uid || 'anon'}`;
 }
 
 function loadLocalSignature(uid: string): EmailSignatureConfig | null {
   try {
-    const raw = localStorage.getItem(getLocalSigKey(uid)) || localStorage.getItem(LOCAL_SIG_SHARED_KEY);
+    if (!uid) return null;
+    const raw = localStorage.getItem(getLocalSigKey(uid));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as EmailSignatureConfig;
     return parsed && (parsed.base64Data || parsed.senderEmail || parsed.textNote) ? parsed : null;
@@ -1795,14 +1794,12 @@ function loadLocalSignature(uid: string): EmailSignatureConfig | null {
 
 function saveLocalSignature(uid: string, sig: EmailSignatureConfig | null) {
   try {
+    if (!uid) return;
     if (!sig || (!sig.base64Data && !sig.senderEmail && !sig.textNote)) {
       localStorage.removeItem(getLocalSigKey(uid));
-      localStorage.removeItem(LOCAL_SIG_SHARED_KEY);
       return;
     }
-    const serialized = JSON.stringify(sig);
-    localStorage.setItem(getLocalSigKey(uid), serialized);
-    localStorage.setItem(LOCAL_SIG_SHARED_KEY, serialized);
+    localStorage.setItem(getLocalSigKey(uid), JSON.stringify(sig));
   } catch {
     // Ignore storage quota errors
   }
@@ -1901,11 +1898,14 @@ export const LeadCommsTab: React.FC<
       : 'Simply Biz';
 
   const initialLocalSig = loadLocalSignature(userUid);
+  const loggedInSimplyBizEmail = isSimplyBizEmailInput(userEmail) ? userEmail.trim().toLowerCase() : '';
+  const initialResolvedSender =
+    loggedInSimplyBizEmail && (!initialLocalSig?.senderEmail || initialLocalSig.senderEmail === 'info@simply-biz.com')
+      ? loggedInSimplyBizEmail
+      : initialLocalSig?.senderEmail || loggedInSimplyBizEmail || 'info@simply-biz.com';
 
   const [fromBrand, setFromBrand] = useState(defaultBrandFromLead);
-  const [senderEmail, setSenderEmail] = useState<string>(
-    initialLocalSig?.senderEmail || (isSimplyBizEmailInput(userEmail) ? userEmail : 'info@simply-biz.com')
-  );
+  const [senderEmail, setSenderEmail] = useState<string>(initialResolvedSender);
   const [toEmail, setToEmail] = useState(lead.email);
   const [subject, setSubject] = useState(
     `${lead.leadCode ? `[${lead.leadCode}] ` : ''}UAE Company Setup Proposal — ${lead.companyName}`
@@ -1997,19 +1997,26 @@ export const LeadCommsTab: React.FC<
 
         if (sigResp.ok && active) {
           const sigData = (await sigResp.json()) as { signature?: EmailSignatureConfig | null };
+          const currentLoggedInSb = isSimplyBizEmailInput(userEmail) ? userEmail.trim().toLowerCase() : '';
           if (sigData.signature && (sigData.signature.base64Data || sigData.signature.senderEmail || sigData.signature.textNote)) {
             setSignatureConfig(sigData.signature);
             saveLocalSignature(userUid, sigData.signature);
             if (sigData.signature.base64Data || sigData.signature.textNote) {
               setIncludeSignature(true);
             }
-            if (sigData.signature.senderEmail && isSimplyBizEmailInput(sigData.signature.senderEmail)) {
-              setSenderEmail(sigData.signature.senderEmail);
+            const savedEmail = sigData.signature.senderEmail?.trim().toLowerCase() || '';
+            if (currentLoggedInSb && (!savedEmail || savedEmail === 'info@simply-biz.com')) {
+              setSenderEmail(currentLoggedInSb);
+            } else if (savedEmail && isSimplyBizEmailInput(savedEmail)) {
+              setSenderEmail(savedEmail);
             }
-          } else if (!initialLocalSig?.senderEmail) {
-            setSenderEmail(
-              isSimplyBizEmailInput(userEmail) ? userEmail : serverDefaultFrom
-            );
+          } else {
+            const localSaved = loadLocalSignature(userUid)?.senderEmail?.trim().toLowerCase() || '';
+            if (currentLoggedInSb && (!localSaved || localSaved === 'info@simply-biz.com')) {
+              setSenderEmail(currentLoggedInSb);
+            } else if (!localSaved) {
+              setSenderEmail(serverDefaultFrom);
+            }
           }
         }
       } catch {
@@ -2019,7 +2026,7 @@ export const LeadCommsTab: React.FC<
     return () => {
       active = false;
     };
-  }, [userUid]);
+  }, [userUid, userEmail]);
 
   const leadVaultDocs = documents.filter(
     (d) => d.leadId === lead.id && typeof d.storageUrl === 'string' && d.storageUrl.startsWith('/api/documents/file/')
@@ -2098,7 +2105,7 @@ export const LeadCommsTab: React.FC<
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({
           ...nextSig,
-          shareWithTeam: true,
+          shareWithTeam: false,
         }),
       });
     } catch {
@@ -2504,6 +2511,7 @@ export const LeadCommsTab: React.FC<
           body,
           fromBrand,
           fromEmail: cleanSender || undefined,
+          senderName: userName || undefined,
           replyTo: cleanSender || userEmail,
           useSavedSignature: includeSignature,
           signature: activeSignature,
