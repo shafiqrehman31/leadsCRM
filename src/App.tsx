@@ -57,6 +57,7 @@ import {
   VisasRequiredOption,
   generateLeadCode,
   normalizeJurisdictionForForm,
+  resolveLeadTrackingCode,
   sanitizeId,
 } from './types/crm';
 import { logLeadActivity } from './lib/leadActivity';
@@ -626,7 +627,7 @@ function WorkspaceApp() {
 
     const payloadItems = scopedLeads.slice(0, 250).map((l) => ({
       id: l.id,
-      leadCode: l.leadCode || generateLeadCode(l.entityId, l.id),
+      leadCode: resolveLeadTrackingCode(l),
       entityId: l.entityId,
       entityName: l.entityName,
       companyName: l.companyName,
@@ -634,6 +635,7 @@ function WorkspaceApp() {
       jurisdiction: l.jurisdiction,
       stage: l.stage,
       formationStatus: l.formationStatus || '',
+      dealValueAed: l.dealValueAed,
     }));
     const sig = JSON.stringify(payloadItems.map((i) => `${i.leadCode}:${i.stage}:${i.formationStatus}`));
     if (sig === lastTrackerSigRef.current) return;
@@ -644,7 +646,7 @@ function WorkspaceApp() {
         const resp = await fetch('/api/tracker/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...headers },
-          body: JSON.stringify({ items: payloadItems }),
+          body: JSON.stringify({ syncWebsites: false, items: payloadItems }),
         });
         if (resp.ok) {
           lastTrackerSigRef.current = sig;

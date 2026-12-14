@@ -13,6 +13,7 @@ import {
   List,
   Mail,
   Phone,
+  RefreshCw,
   Search,
   Trash2,
   UserCheck,
@@ -35,8 +36,8 @@ import {
   TeamDirectoryMember,
   classifyLeadSource,
   formatAed,
-  generateLeadCode,
   normalizeLeadStage,
+  resolveLeadTrackingCode,
 } from '../types/crm';
 import { CreateLeadModal } from './CreateLeadModal';
 import {
@@ -185,6 +186,8 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [pipelineBanner, setPipelineBanner] = useState<string | null>(null);
   const [copiedTrackingCode, setCopiedTrackingCode] = useState(false);
+  const [syncingTrackerLead, setSyncingTrackerLead] = useState(false);
+  const [trackerSyncNote, setTrackerSyncNote] = useState<string | null>(null);
 
   // Drag & drop state
   const [draggedLeadId, setDraggedLeadId] = useState<string | null>(null);
@@ -252,6 +255,100 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
   const handleOpenLead = (lead: Lead, tab: DrawerTab = 'details') => {
     setActiveLead(lead);
     setActiveTab(tab);
+    setTrackerSyncNote(null);
+  };
+
+  const syncLeadWithLiveWebsite = async (
+    targetLead: Lead,
+    stageToSync: LeadStage,
+    headers: Record<string, string>
+  ): Promise<string> => {
+    const trackingCode = resolveLeadTrackingCode(targetLead);
+    const stageLabel = PIPELINE_STAGES.find((s) => s.id === stageToSync)?.label || stageToSync;
+
+    try {
+      const resp = await fetch('/api/tracker/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...headers,
+        },
+        body: JSON.stringify({
+          syncWebsites: true,
+          items: [
+            {
+              id: targetLead.id,
+              leadCode: trackingCode,
+              entityId: targetLead.entityId,
+              entityName: targetLead.entityName,
+              companyName: targetLead.companyName,
+              serviceRequired: targetLead.serviceRequired || targetLead.serviceType || 'Company Formation',
+              jurisdiction: targetLead.jurisdiction,
+              stage: stageToSync,
+              formationStatus: targetLead.formationStatus || '',
+              email: targetLead.email,
+              dealValueAed: targetLead.dealValueAed,
+            },
+          ],
+        }),
+      });
+
+      const data = (await resp.json().catch(() => ({}))) as {
+        websiteSyncResults?: Array<{
+          website?: string;
+          synced?: boolean;
+          websiteTrackingCode?: string;
+          statusWritten?: string;
+          error?: string;
+        }>;
+        error?: string;
+      };
+
+      if (!resp.ok) {
+        return `Tracker sync failed (${data.error || `HTTP ${resp.status}`}).`;
+      }
+
+      const wRes = data.websiteSyncResults?.[0];
+      if (
+        wRes?.websiteTrackingCode &&
+        wRes.websiteTrackingCode !== targetLead.leadCode &&
+        /^[a-zA-Z0-9_-]{2,40}$/.test(wRes.websiteTrackingCode)
+      ) {
+        await updateDoc(doc(db, 'leads', targetLead.id), {
+          leadCode: wRes.websiteTrackingCode,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+        const updatedWithCode: Lead = { ...targetLead, stage: stageToSync, leadCode: wRes.websiteTrackingCode };
+        if (activeLead?.id === targetLead.id) {
+          setActiveLead(updatedWithCode);
+        }
+      }
+
+      if (wRes?.synced) {
+        const finalCode = wRes.websiteTrackingCode || trackingCode;
+        return `Live tracker synced to ${wRes.website || targetLead.entityName} (${finalCode} -> "${wRes.statusWritten || stageLabel}").`;
+      }
+      if (wRes?.error) {
+        return `CRM tracker updated, but live website sync reported: ${wRes.error}`;
+      }
+      return `CRM tracker updated for ${trackingCode} (${stageLabel}).`;
+    } catch (syncErr) {
+      return syncErr instanceof Error ? `Tracker sync failed: ${syncErr.message}` : 'Tracker sync failed.';
+    }
+  };
+
+  const handleManualTrackerSync = async (lead: Lead) => {
+    if (syncingTrackerLead) return;
+    setSyncingTrackerLead(true);
+    setTrackerSyncNote(null);
+    try {
+      const headers = await getAuthBearerHeader();
+      const normStage = normalizeLeadStage(lead.stage);
+      const summary = await syncLeadWithLiveWebsite(lead, normStage, headers);
+      setTrackerSyncNote(summary);
+    } finally {
+      setSyncingTrackerLead(false);
+    }
   };
 
   const handleMoveStage = async (lead: Lead, nextStage: LeadStage) => {
@@ -297,33 +394,16 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
         onNotify,
       });
 
-      // Sync stage immediately to Live Application Progress Tracker & notify Super Admins in background
+      // Sync stage immediately to Live Application Progress Tracker & live website + notify Super Admins
       (async () => {
         try {
           const headers = await getAuthBearerHeader();
-          const trackingCode = lead.leadCode || generateLeadCode(lead.entityId, lead.id);
-          await fetch('/api/tracker/sync', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...headers,
-            },
-            body: JSON.stringify({
-              items: [
-                {
-                  id: lead.id,
-                  leadCode: trackingCode,
-                  entityId: lead.entityId,
-                  entityName: lead.entityName,
-                  companyName: lead.companyName,
-                  serviceRequired: lead.serviceRequired || lead.serviceType || 'Company Formation',
-                  jurisdiction: lead.jurisdiction,
-                  stage: nextStage,
-                  formationStatus: lead.formationStatus || '',
-                },
-              ],
-            }),
-          }).catch(() => {});
+          const trackingCode = resolveLeadTrackingCode(lead);
+          const syncSummary = await syncLeadWithLiveWebsite(updatedLead, nextStage, headers);
+          if (activeLead?.id === lead.id) {
+            setTrackerSyncNote(syncSummary);
+          }
+
           const entityAdmins = entities.find((ent) => ent.id === lead.entityId)?.superAdminEmails || [];
           const mergedAdmins = Array.from(new Set([...superAdminEmails, ...entityAdmins]));
           const resp = await fetch('/api/notifications/stage-change', {
@@ -334,7 +414,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
             },
             body: JSON.stringify({
               leadId: lead.id,
-              leadCode: lead.leadCode || generateLeadCode(lead.entityId, lead.id),
+              leadCode: trackingCode,
               entityId: lead.entityId,
               entityName: lead.entityName,
               companyName: lead.companyName,
@@ -358,12 +438,14 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
           };
           if (data.sent) {
             setPipelineBanner(
-              `Stage updated to "${nextLabel}". Alert email sent to Super Admin(s): ${(data.recipients || []).join(', ')}.`
+              `${syncSummary} Alert email sent to Super Admin(s): ${(data.recipients || []).join(', ')}.`
             );
           } else if (data.configured === false && data.message) {
-            setPipelineBanner(data.message);
+            setPipelineBanner(`${syncSummary} (${data.message})`);
           } else if (!resp.ok && data.error) {
-            setPipelineBanner(`Stage updated to "${nextLabel}", but Super Admin alert email failed: ${data.error}`);
+            setPipelineBanner(`${syncSummary} Super Admin alert email failed: ${data.error}`);
+          } else {
+            setPipelineBanner(syncSummary);
           }
         } catch (emailErr) {
           console.warn('Super Admin stage notification warning:', emailErr);
@@ -379,7 +461,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
     setDeletingLead(true);
     setDeleteError(null);
     const target = leadToDelete;
-    const displayCode = target.leadCode || generateLeadCode(target.entityId, target.id);
+    const displayCode = resolveLeadTrackingCode(target);
     try {
       await deleteDoc(doc(db, 'leads', target.id));
 
@@ -598,7 +680,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                         const ref = parseLeadReference(lead, entities);
                         const locked = isLeadLocked(lead);
                         const isDragging = draggedLeadId === lead.id;
-                        const displayCode = lead.leadCode || generateLeadCode(lead.entityId, lead.id);
+                        const displayCode = resolveLeadTrackingCode(lead);
                         const openTaskCount = followups.filter(
                           (f) => f.leadId === lead.id && f.status !== 'completed'
                         ).length;
@@ -752,7 +834,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                     const normStage = normalizeLeadStage(lead.stage);
                     const stageObj = PIPELINE_STAGES.find((s) => s.id === normStage);
                     const ref = parseLeadReference(lead, entities);
-                    const displayCode = lead.leadCode || generateLeadCode(lead.entityId, lead.id);
+                    const displayCode = resolveLeadTrackingCode(lead);
 
                     return (
                       <tr
@@ -837,7 +919,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
               const ref = parseLeadReference(activeLead, entities);
               const currentNormStage = normalizeLeadStage(activeLead.stage);
               const locked = isLeadLocked(activeLead);
-              const displayCode = activeLead.leadCode || generateLeadCode(activeLead.entityId, activeLead.id);
+              const displayCode = resolveLeadTrackingCode(activeLead);
               const taskCount = followups.filter((f) => f.leadId === activeLead.id).length;
               const docCount = documents.filter((d) => d.leadId === activeLead.id).length;
               const actCount = leadActivities.filter((a) => a.leadId === activeLead.id).length;
@@ -950,7 +1032,16 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                                 {activeStageMeta.label} ({stageIdx + 1}/{PIPELINE_STAGES.length} · {progressPct}%)
                               </span>
                             </div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={syncingTrackerLead}
+                                onClick={() => handleManualTrackerSync(activeLead)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-medium disabled:opacity-60"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${syncingTrackerLead ? 'animate-spin' : ''}`} />
+                                <span>{syncingTrackerLead ? 'Syncing...' : 'Sync to Live Website'}</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -984,6 +1075,11 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                               style={{ width: `${progressPct}%` }}
                             />
                           </div>
+                          {trackerSyncNote && (
+                            <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+                              {trackerSyncNote}
+                            </p>
+                          )}
                         </div>
                       );
                     })()}
@@ -1165,7 +1261,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                   <strong className="text-slate-800 dark:text-slate-200">
                     {leadToDelete.companyName}
                   </strong>{' '}
-                  ({leadToDelete.leadCode || generateLeadCode(leadToDelete.entityId, leadToDelete.id)}) from{' '}
+                  ({resolveLeadTrackingCode(leadToDelete)}) from{' '}
                   <strong>{leadToDelete.entityName}</strong>.
                 </p>
               </div>

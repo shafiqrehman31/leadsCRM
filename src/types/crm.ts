@@ -718,6 +718,23 @@ export function generateLeadCode(entityId: string, uniqueSeed?: string): string 
   return `${prefix}-${base || Math.floor(10000 + Math.random() * 90000)}`;
 }
 
+export function resolveLeadTrackingCode(lead: {
+  id: string;
+  entityId: string;
+  leadCode?: string;
+  notes?: string;
+}): string {
+  const explicit = (lead.leadCode || '').trim();
+  if (explicit && !/^auto$/i.test(explicit)) {
+    return explicit.slice(0, 40).toUpperCase();
+  }
+  const refMatch = (lead.notes || '').match(/Ref:\s*([A-Za-z0-9_-]{4,40})/i);
+  if (refMatch?.[1]) {
+    return refMatch[1].trim().toUpperCase();
+  }
+  return generateLeadCode(lead.entityId, lead.id);
+}
+
 export function normalizeJurisdictionForForm(raw: string | undefined): JurisdictionOption {
   const lower = (raw || '').toLowerCase();
   if (lower.includes('sharjah') || lower.includes('shams') || lower.includes('spc')) return 'Sharjah';

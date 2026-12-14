@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Globe,
   KeyRound,
+  RefreshCw,
   Search,
   Send,
   Webhook,
@@ -20,8 +21,8 @@ import {
   Lead,
   PIPELINE_STAGES,
   classifyLeadSource,
-  generateLeadCode,
   normalizeLeadStage,
+  resolveLeadTrackingCode,
 } from '../types/crm';
 
 interface IntegrationsViewProps {
@@ -87,6 +88,8 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   // Live Application Progress Tracker state (Simply Biz, SimplyBizNest, VentureZone UAE)
   const [trackerCodeInput, setTrackerCodeInput] = useState('');
   const [trackerLoading, setTrackerLoading] = useState(false);
+  const [trackerBulkSyncing, setTrackerBulkSyncing] = useState(false);
+  const [trackerBulkFeedback, setTrackerBulkFeedback] = useState<string | null>(null);
   const [trackerError, setTrackerError] = useState<string | null>(null);
   const [trackerResult, setTrackerResult] = useState<{
     trackingCode: string;
@@ -180,11 +183,63 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   ];
 
   const recentTrackedLeads = leads.slice(0, 6).map((l) => ({
-    code: l.leadCode || generateLeadCode(l.entityId, l.id),
+    code: resolveLeadTrackingCode(l),
     companyName: l.companyName,
     entityName: l.entityName,
     stage: normalizeLeadStage(l.stage),
   }));
+
+  const handleSyncAllToWebsites = async () => {
+    if (trackerBulkSyncing || leads.length === 0) return;
+    setTrackerBulkSyncing(true);
+    setTrackerBulkFeedback(null);
+    try {
+      const headers = await getAuthBearerHeader();
+      const items = leads.slice(0, 40).map((l) => ({
+        id: l.id,
+        leadCode: resolveLeadTrackingCode(l),
+        entityId: l.entityId,
+        entityName: l.entityName,
+        companyName: l.companyName,
+        serviceRequired: l.serviceRequired || l.serviceType || 'Company Formation',
+        jurisdiction: l.jurisdiction,
+        stage: l.stage,
+        formationStatus: l.formationStatus || '',
+        email: l.email,
+        dealValueAed: l.dealValueAed,
+      }));
+      const resp = await fetch('/api/tracker/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ syncWebsites: true, items }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        syncedCount?: number;
+        websiteSyncResults?: Array<{
+          website: string;
+          synced: boolean;
+          error?: string;
+        }>;
+        error?: string;
+      };
+      if (!resp.ok) {
+        setTrackerBulkFeedback(data.error || `Sync failed (HTTP ${resp.status}).`);
+        return;
+      }
+      const results = data.websiteSyncResults || [];
+      const okCount = results.filter((r) => r.synced).length;
+      const failCount = results.length - okCount;
+      const firstErr = results.find((r) => !r.synced && r.error)?.error;
+      setTrackerBulkFeedback(
+        `Synced ${data.syncedCount || items.length} CRM tracker records and pushed ${okCount} live website updates` +
+          (failCount > 0 ? ` (${failCount} reported warnings${firstErr ? `: ${firstErr}` : ''}).` : '.')
+      );
+    } catch (err) {
+      setTrackerBulkFeedback(err instanceof Error ? err.message : 'Unable to sync leads to live websites.');
+    } finally {
+      setTrackerBulkSyncing(false);
+    }
+  };
 
   const handleLookupTracker = async (rawCode?: string) => {
     const code = (rawCode ?? trackerCodeInput).trim().toUpperCase();
@@ -200,7 +255,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
       let resp = await fetch(`/api/tracker/status?code=${encodeURIComponent(code)}`);
       if (resp.status === 404) {
         const localLead = leads.find(
-          (l) => (l.leadCode || generateLeadCode(l.entityId, l.id)).toUpperCase() === code
+          (l) => resolveLeadTrackingCode(l).toUpperCase() === code
         );
         if (localLead) {
           const headers = await getAuthBearerHeader();
@@ -208,6 +263,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...headers },
             body: JSON.stringify({
+              syncWebsites: true,
               items: [
                 {
                   id: localLead.id,
@@ -219,6 +275,8 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                   jurisdiction: localLead.jurisdiction,
                   stage: localLead.stage,
                   formationStatus: localLead.formationStatus || '',
+                  email: localLead.email,
+                  dealValueAed: localLead.dealValueAed,
                 },
               ],
             }),
@@ -1099,19 +1157,36 @@ async function sendLeadToCRM(form) {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => copyValue('tracker-api', `${trackerApiUrl}?code=TRACKING_CODE`)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 self-start lg:self-auto"
-          >
-            {copiedKey === 'tracker-api' ? (
-              <Check className="w-3.5 h-3.5 text-emerald-500" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" />
-            )}
-            <span>{copiedKey === 'tracker-api' ? 'Copied API URL' : 'Copy Tracker API URL'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+            <button
+              type="button"
+              disabled={trackerBulkSyncing || leads.length === 0}
+              onClick={handleSyncAllToWebsites}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${trackerBulkSyncing ? 'animate-spin' : ''}`} />
+              <span>{trackerBulkSyncing ? 'Syncing Websites...' : 'Sync All to Live Websites'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => copyValue('tracker-api', `${trackerApiUrl}?code=TRACKING_CODE`)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              {copiedKey === 'tracker-api' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-500" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedKey === 'tracker-api' ? 'Copied API URL' : 'Copy Tracker API URL'}</span>
+            </button>
+          </div>
         </div>
+
+        {trackerBulkFeedback && (
+          <div className="p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+            {trackerBulkFeedback}
+          </div>
+        )}
 
         {/* Connected Portals */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

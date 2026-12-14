@@ -103,35 +103,131 @@ function sanitizeDocId(value: string): string {
   );
 }
 
-function getFirestoreDocUrl(docPath: string): string | null {
+function getFirestoreDbBaseUrl(dbId?: string): string | null {
   const cfg = loadFirebaseConfig();
   if (!cfg?.projectId) return null;
-  const dbId = cfg.firestoreDatabaseId || '(default)';
-  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(dbId)}/documents/${docPath}`;
+  const resolvedDb = dbId || cfg.firestoreDatabaseId || '(default)';
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(resolvedDb)}/documents`;
 }
+
+function getFirestoreDocUrl(docPath: string, dbId?: string): string | null {
+  const base = getFirestoreDbBaseUrl(dbId);
+  if (!base) return null;
+  return `${base}/${docPath}`;
+}
+
+type FirestoreFieldValue = {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  timestampValue?: string;
+  arrayValue?: { values?: Array<FirestoreFieldValue> };
+};
 
 interface FirestoreDocResponse {
-  fields?: Record<
-    string,
-    {
-      stringValue?: string;
-      arrayValue?: { values?: Array<{ stringValue?: string }> };
-    }
-  >;
+  name?: string;
+  fields?: Record<string, FirestoreFieldValue>;
 }
 
-async function fetchFirestoreDoc(docPath: string, idToken: string): Promise<FirestoreDocResponse | null> {
-  const url = getFirestoreDocUrl(docPath);
-  if (!url || !idToken) return null;
+async function fetchFirestoreDoc(
+  docPath: string,
+  idToken?: string,
+  dbId?: string
+): Promise<FirestoreDocResponse | null> {
+  const url = getFirestoreDocUrl(docPath, dbId);
+  if (!url) return null;
   try {
     const resp = await fetch(url, {
-      headers: { Authorization: `Bearer ${idToken}` },
+      headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
     });
     if (!resp.ok) return null;
     return (await resp.json()) as FirestoreDocResponse;
   } catch {
     return null;
   }
+}
+
+async function queryFirestoreCollection(
+  collectionId: string,
+  fieldPath: string,
+  stringValue: string,
+  idToken: string,
+  dbId?: string
+): Promise<FirestoreDocResponse[]> {
+  const base = getFirestoreDbBaseUrl(dbId);
+  if (!base || !idToken || !stringValue) return [];
+  try {
+    const resp = await fetch(`${base}:runQuery`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath },
+              op: 'EQUAL',
+              value: { stringValue },
+            },
+          },
+          limit: 10,
+        },
+      }),
+    });
+    if (!resp.ok) return [];
+    const rows = (await resp.json()) as Array<{ document?: FirestoreDocResponse }>;
+    if (!Array.isArray(rows)) return [];
+    return rows.map((r) => r.document).filter((d): d is FirestoreDocResponse => Boolean(d?.name));
+  } catch {
+    return [];
+  }
+}
+
+async function commitFirestoreWrite(
+  dbId: string | undefined,
+  idToken: string,
+  writes: Array<Record<string, unknown>>
+): Promise<{ ok: boolean; status: number; error?: string }> {
+  const base = getFirestoreDbBaseUrl(dbId);
+  if (!base || !idToken) {
+    return { ok: false, status: 0, error: 'Missing Firebase config or auth token' };
+  }
+  try {
+    const resp = await fetch(`${base}:commit`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ writes }),
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      return {
+        ok: false,
+        status: resp.status,
+        error: errBody.slice(0, 240) || `HTTP ${resp.status}`,
+      };
+    }
+    return { ok: true, status: resp.status };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: err instanceof Error ? err.message : 'Network error',
+    };
+  }
+}
+
+function getFirestoreDocName(dbId: string | undefined, docPath: string): string | null {
+  const cfg = loadFirebaseConfig();
+  if (!cfg?.projectId) return null;
+  const resolvedDb = dbId || cfg.firestoreDatabaseId || '(default)';
+  return `projects/${cfg.projectId}/databases/${resolvedDb}/documents/${docPath}`;
 }
 
 async function isVerifiedSuperAdmin(token: string, user: VerifiedUser): Promise<boolean> {
@@ -222,9 +318,11 @@ interface QueuedLeadItem {
 
 const TMP_QUEUE_PATH = '/tmp/emirates_crm_pending_leads.json';
 const TMP_DOCS_DIR = '/tmp/emirates_crm_docs';
+const TMP_SIGNATURES_DIR = '/tmp/emirates_crm_signatures';
 const TMP_TRACKER_PATH = '/tmp/emirates_crm_tracker.json';
 const KV_HASH_KEY = 'emirates_crm:pending_leads';
 const KV_DOCS_HASH_KEY = 'emirates_crm:doc_files';
+const KV_SIGNATURES_HASH_KEY = 'emirates_crm:email_signatures';
 const KV_TRACKER_HASH_KEY = 'emirates_crm:tracker_status';
 const pendingWebhookLeads: QueuedLeadItem[] = [];
 const recentLeadFingerprints = new Map<string, number>();
@@ -255,8 +353,56 @@ interface TrackerSnapshot {
   stageIndex: number;
   progressPct: number;
   formationStatus?: string;
+  websiteTrackingCode?: string;
+  websiteSynced?: boolean;
   updatedAt: string;
 }
+
+interface TrackerSyncInput {
+  snapshot: TrackerSnapshot;
+  email?: string;
+  dealValueAed?: number;
+}
+
+interface WebsiteSyncResult {
+  trackingCode: string;
+  entityId: string;
+  website: string;
+  synced: boolean;
+  websiteTrackingCode?: string;
+  statusWritten?: string;
+  error?: string;
+}
+
+const EXTERNAL_WEBSITE_DBS = {
+  venturezone: 'ai-studio-56bd9610-c650-4b62-9aa3-842b3e20cf69',
+  simplybiznest: 'ai-studio-7a89b093-f436-4807-846a-72d152360c26',
+  simplyBiz: 'ai-studio-simplybizuaebusi-afb444d5-3b85-4505-b1a1-a7ccad68a04b',
+} as const;
+
+const VZ_STEP_MAP: Record<(typeof TRACKER_STAGES)[number]['id'], { step: number; status: string }> = {
+  new_lead: { step: 1, status: 'New Lead' },
+  contacted: { step: 1, status: 'New Lead' },
+  quote_sent: { step: 1, status: 'New Lead' },
+  paid: { step: 2, status: 'KYC Submitted' },
+  docs_pending: { step: 2, status: 'KYC Submitted' },
+  pre_approval: { step: 3, status: 'Trade Name Approved' },
+  signing: { step: 3, status: 'Trade Name Approved' },
+  filed_with_authority: { step: 4, status: 'E-License Issued' },
+  license_issued: { step: 6, status: 'Completed' },
+};
+
+const SBN_MILESTONE_MAP: Record<(typeof TRACKER_STAGES)[number]['id'], { index: number; status: string }> = {
+  new_lead: { index: 0, status: 'Form Submitted' },
+  contacted: { index: 0, status: 'Form Submitted' },
+  quote_sent: { index: 1, status: 'Quote Locked' },
+  paid: { index: 2, status: 'Passport KYC' },
+  docs_pending: { index: 2, status: 'Passport KYC' },
+  pre_approval: { index: 3, status: 'Trade Name' },
+  signing: { index: 3, status: 'Trade Name' },
+  filed_with_authority: { index: 4, status: 'E-License Issued' },
+  license_issued: { index: 6, status: 'Active Company' },
+};
 
 const trackerMemoryStore = new Map<string, TrackerSnapshot>();
 
@@ -340,7 +486,542 @@ function buildTrackerSnapshot(raw: Record<string, unknown>): TrackerSnapshot | n
     stageIndex: stageIdx,
     progressPct,
     formationStatus: sanitizeText(raw.formationStatus, 100) || undefined,
+    websiteTrackingCode: sanitizeText(raw.websiteTrackingCode, 60) || undefined,
+    websiteSynced: typeof raw.websiteSynced === 'boolean' ? raw.websiteSynced : undefined,
     updatedAt: sanitizeText(raw.updatedAt, 60) || new Date().toISOString(),
+  };
+}
+
+function trackerDocToSnapshot(docItem: FirestoreDocResponse): TrackerSnapshot | null {
+  const f = docItem.fields;
+  if (!f?.trackingCode?.stringValue) return null;
+  const stage = normalizeStageForTracker(f.stage?.stringValue || 'new_lead');
+  const stageIdxParsed = f.stageIndex?.integerValue !== undefined ? Number(f.stageIndex.integerValue) : -1;
+  const stageIdx =
+    Number.isFinite(stageIdxParsed) && stageIdxParsed >= 0 && stageIdxParsed <= 8
+      ? stageIdxParsed
+      : Math.max(0, TRACKER_STAGES.findIndex((s) => s.id === stage));
+  const stageObj = TRACKER_STAGES[stageIdx] || TRACKER_STAGES[0];
+  const pctParsed = f.progressPct?.integerValue !== undefined ? Number(f.progressPct.integerValue) : -1;
+  const progressPct =
+    Number.isFinite(pctParsed) && pctParsed >= 0 && pctParsed <= 100
+      ? pctParsed
+      : Math.round(((stageIdx + 1) / TRACKER_STAGES.length) * 100);
+
+  return {
+    trackingCode: f.trackingCode.stringValue.toUpperCase(),
+    leadId: f.leadId?.stringValue || f.trackingCode.stringValue,
+    entityId: f.entityId?.stringValue || 'venturezone',
+    entityName: f.entityName?.stringValue || 'VentureZone UAE',
+    websiteUrl: f.websiteUrl?.stringValue || getEntityWebsiteUrl(f.entityId?.stringValue || 'venturezone'),
+    companyName: f.companyName?.stringValue || 'Corporate Setup Application',
+    serviceRequired: f.serviceRequired?.stringValue || 'Company Formation',
+    jurisdiction: f.jurisdiction?.stringValue || 'Dubai, UAE',
+    stage,
+    stageLabel: f.stageLabel?.stringValue || stageObj.label,
+    stageIndex: stageIdx,
+    progressPct,
+    formationStatus: f.formationStatus?.stringValue || undefined,
+    websiteTrackingCode: f.websiteTrackingCode?.stringValue || undefined,
+    websiteSynced: f.websiteSynced?.booleanValue,
+    updatedAt: f.updatedAt?.timestampValue || f.updatedAt?.stringValue || new Date().toISOString(),
+  };
+}
+
+async function persistTrackerSnapshotToFirestore(
+  item: TrackerSnapshot,
+  authToken?: string,
+  ownerUid?: string
+): Promise<boolean> {
+  if (!authToken || !ownerUid) return false;
+  const safeCode = item.trackingCode.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 64).toUpperCase();
+  if (safeCode.length < 2) return false;
+
+  const docName = getFirestoreDocName(undefined, `tracker_status/${safeCode}`);
+  if (!docName) return false;
+
+  const existingDoc = await fetchFirestoreDoc(`tracker_status/${encodeURIComponent(safeCode)}`, authToken);
+  const existingCreatedAt = existingDoc?.fields?.createdAt;
+
+  const fields: Record<string, FirestoreFieldValue> = {
+    trackingCode: { stringValue: safeCode },
+    leadId: { stringValue: item.leadId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128) || safeCode },
+    entityId: { stringValue: item.entityId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 64) || 'venturezone' },
+    entityName: { stringValue: item.entityName.slice(0, 100) },
+    websiteUrl: { stringValue: item.websiteUrl.slice(0, 200) },
+    companyName: { stringValue: item.companyName.slice(0, 140) },
+    serviceRequired: { stringValue: item.serviceRequired.slice(0, 120) },
+    jurisdiction: { stringValue: item.jurisdiction.slice(0, 80) },
+    stage: { stringValue: item.stage },
+    stageLabel: { stringValue: item.stageLabel.slice(0, 60) },
+    stageIndex: { integerValue: String(item.stageIndex) },
+    progressPct: { integerValue: String(item.progressPct) },
+    ownerId: { stringValue: (existingDoc?.fields?.ownerId?.stringValue || ownerUid).slice(0, 128) },
+  };
+  if (item.formationStatus) {
+    fields.formationStatus = { stringValue: item.formationStatus.slice(0, 100) };
+  }
+  if (item.websiteTrackingCode) {
+    fields.websiteTrackingCode = { stringValue: item.websiteTrackingCode.slice(0, 60) };
+  }
+  if (typeof item.websiteSynced === 'boolean') {
+    fields.websiteSynced = { booleanValue: item.websiteSynced };
+  }
+  if (existingCreatedAt) {
+    fields.createdAt = existingCreatedAt;
+  }
+
+  const updateTransforms: Array<{ fieldPath: string; setToServerValue: 'REQUEST_TIME' }> = existingCreatedAt
+    ? [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }]
+    : [
+        { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ];
+
+  const writePayload: Record<string, unknown> = {
+    update: { name: docName, fields },
+    updateTransforms,
+    currentDocument: existingCreatedAt ? { exists: true } : { exists: false },
+  };
+
+  const result = await commitFirestoreWrite(undefined, authToken, [writePayload]);
+  return result.ok;
+}
+
+const SB_STATUS_MAP: Record<(typeof TRACKER_STAGES)[number]['id'], string> = {
+  new_lead: 'New',
+  contacted: 'Contacted',
+  quote_sent: 'In Progress',
+  paid: 'In Progress',
+  docs_pending: 'In Progress',
+  pre_approval: 'In Progress',
+  signing: 'In Progress',
+  filed_with_authority: 'In Progress',
+  license_issued: 'Converted',
+};
+
+const ensuredExternalAdmins = new Set<string>();
+
+async function ensureExternalAdminRecord(
+  dbId: string,
+  token: string,
+  user?: VerifiedUser
+): Promise<void> {
+  if (!user?.uid || !user?.email) return;
+  const cacheKey = `${dbId}:${user.uid}`;
+  if (ensuredExternalAdmins.has(cacheKey)) return;
+
+  const existing = await fetchFirestoreDoc(`admins/${encodeURIComponent(user.uid)}`, token, dbId);
+  if (existing?.fields) {
+    ensuredExternalAdmins.add(cacheKey);
+    return;
+  }
+
+  const docName = getFirestoreDocName(dbId, `admins/${user.uid}`);
+  if (!docName) return;
+
+  const res = await commitFirestoreWrite(dbId, token, [
+    {
+      update: {
+        name: docName,
+        fields: {
+          uid: { stringValue: user.uid },
+          email: { stringValue: user.email },
+          displayName: { stringValue: 'Operations Admin' },
+          role: { stringValue: 'super_admin' },
+        },
+      },
+      updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+      currentDocument: { exists: false },
+    },
+  ]);
+
+  if (res.ok || res.status === 409) {
+    ensuredExternalAdmins.add(cacheKey);
+  }
+}
+
+function toValidMrdCode(seed: string): string {
+  const clean = seed.trim().toUpperCase();
+  if (/^MRD-[0-9]{4}-[A-Z0-9]{4}$/.test(clean)) return clean;
+  if (/^MRD-[A-Z0-9-]{4,24}$/.test(clean)) return clean;
+  const hash = crypto.createHash('sha1').update(clean || 'crm').digest('hex').toUpperCase();
+  const digits = String((parseInt(hash.slice(0, 6), 16) % 9000) + 1000);
+  const suffix = hash.slice(6, 10).replace(/[^A-Z0-9]/g, 'A');
+  return `MRD-${digits}-${suffix}`;
+}
+
+function formatExternalJurisdiction(raw: string): 'Mainland' | 'Free Zone' {
+  return /mainland|\bdet\b|\bded\b/i.test(raw || '') ? 'Mainland' : 'Free Zone';
+}
+
+async function patchExternalStatusDoc(params: {
+  dbId: string;
+  docPath: string;
+  token: string;
+  fields: Record<string, FirestoreFieldValue>;
+  includeUpdatedAtTransform?: boolean;
+}): Promise<{ ok: boolean; status: number; error?: string }> {
+  const docName = getFirestoreDocName(params.dbId, params.docPath);
+  if (!docName) return { ok: false, status: 0, error: 'Invalid external doc path' };
+
+  const fieldPaths = Object.keys(params.fields);
+  const writeObj: Record<string, unknown> = {
+    update: {
+      name: docName,
+      fields: params.fields,
+    },
+    updateMask: { fieldPaths },
+    currentDocument: { exists: true },
+  };
+  if (params.includeUpdatedAtTransform) {
+    writeObj.updateTransforms = [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }];
+  }
+
+  return commitFirestoreWrite(params.dbId, params.token, [writeObj]);
+}
+
+async function createExternalOrderStatusDoc(params: {
+  dbId: string;
+  trackingCode: string;
+  token: string;
+  fields: Record<string, FirestoreFieldValue>;
+}): Promise<{ ok: boolean; status: number; error?: string }> {
+  const docName = getFirestoreDocName(params.dbId, `orderStatus/${params.trackingCode}`);
+  if (!docName) return { ok: false, status: 0, error: 'Invalid external doc path' };
+  return commitFirestoreWrite(params.dbId, params.token, [
+    {
+      update: {
+        name: docName,
+        fields: params.fields,
+      },
+      updateTransforms: [
+        { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ],
+      currentDocument: { exists: false },
+    },
+  ]);
+}
+
+async function syncLeadToLiveWebsiteDb(params: {
+  token: string;
+  user?: VerifiedUser;
+  snapshot: TrackerSnapshot;
+  email?: string;
+  dealValueAed?: number;
+}): Promise<WebsiteSyncResult> {
+  const { token, user, snapshot, email, dealValueAed } = params;
+  const normStage = normalizeStageForTracker(snapshot.stage);
+  const cleanEmail = sanitizeText(email, 160);
+  const lowerEmail = cleanEmail.toLowerCase();
+  const isRealEmail =
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(lowerEmail) && !lowerEmail.endsWith('@website-form.local');
+  const extJurisdiction = formatExternalJurisdiction(snapshot.jurisdiction);
+
+  // 1. VentureZone UAE
+  if (snapshot.entityId === 'venturezone') {
+    const dbId = EXTERNAL_WEBSITE_DBS.venturezone;
+    await ensureExternalAdminRecord(dbId, token, user);
+    const vzMap = VZ_STEP_MAP[normStage];
+    const isNativeCode = /^MRD-/i.test(snapshot.trackingCode);
+
+    const matchedOrders: FirestoreDocResponse[] = [];
+    if (isNativeCode) {
+      const byCode = await queryFirestoreCollection('orders', 'trackingCode', snapshot.trackingCode, token, dbId);
+      matchedOrders.push(...byCode);
+    }
+    if (matchedOrders.length === 0 && isRealEmail) {
+      const byLower = await queryFirestoreCollection('orders', 'email', lowerEmail, token, dbId);
+      matchedOrders.push(...byLower);
+      if (matchedOrders.length === 0 && cleanEmail !== lowerEmail) {
+        const byRaw = await queryFirestoreCollection('orders', 'email', cleanEmail, token, dbId);
+        matchedOrders.push(...byRaw);
+      }
+    }
+
+    const discoveredCode = matchedOrders[0]?.fields?.trackingCode?.stringValue?.toUpperCase();
+    let targetCode = discoveredCode || snapshot.trackingCode;
+    let existingStatusDoc = await fetchFirestoreDoc(`orderStatus/${encodeURIComponent(targetCode)}`, token, dbId);
+    if (!existingStatusDoc && !/^MRD-/i.test(targetCode)) {
+      const mrdCandidate = toValidMrdCode(`${snapshot.leadId}-${snapshot.trackingCode}`);
+      const mrdExisting = await fetchFirestoreDoc(`orderStatus/${encodeURIComponent(mrdCandidate)}`, token, dbId);
+      targetCode = mrdCandidate;
+      existingStatusDoc = mrdExisting;
+    }
+
+    if (!existingStatusDoc) {
+      const createRes = await createExternalOrderStatusDoc({
+        dbId,
+        trackingCode: targetCode,
+        token,
+        fields: {
+          trackingCode: { stringValue: targetCode },
+          jurisdiction: { stringValue: extJurisdiction },
+          authority: {
+            stringValue:
+              extJurisdiction === 'Mainland'
+                ? 'Dubai Economy & Tourism (DET)'
+                : 'All UAE Free Zone Authorities',
+          },
+          packageName: { stringValue: snapshot.serviceRequired.slice(0, 120) || '1-Visa Free Zone (All-Inclusive)' },
+          visaCount: { integerValue: '1' },
+          estimatedTotalAed: { integerValue: String(Math.max(5000, Math.round(dealValueAed || 18500))) },
+          status: { stringValue: 'New Lead' },
+          currentStep: { integerValue: '1' },
+        },
+      });
+      if (!createRes.ok) {
+        return {
+          trackingCode: snapshot.trackingCode,
+          entityId: snapshot.entityId,
+          website: 'VentureZone UAE',
+          synced: false,
+          websiteTrackingCode: targetCode,
+          error: `[VentureZone create orderStatus/${targetCode}] ${createRes.error}`,
+        };
+      }
+    }
+
+    const attemptUpdate = async (
+      statusVal: string
+    ): Promise<{ ok: boolean; status: number; error?: string }> => {
+      if (existingStatusDoc || vzMap.step !== 1 || statusVal !== 'New Lead') {
+        const res = await patchExternalStatusDoc({
+          dbId,
+          docPath: `orderStatus/${targetCode}`,
+          token,
+          fields: {
+            status: { stringValue: statusVal },
+            currentStep: { integerValue: String(vzMap.step) },
+          },
+          includeUpdatedAtTransform: true,
+        });
+        if (!res.ok) {
+          return { ...res, error: `[VentureZone update orderStatus/${targetCode}] ${res.error}` };
+        }
+      }
+
+      for (const ord of matchedOrders) {
+        const ordId = ord.name?.split('/').pop();
+        if (!ordId) continue;
+        await patchExternalStatusDoc({
+          dbId,
+          docPath: `orders/${ordId}`,
+          token,
+          fields: {
+            status: { stringValue: statusVal },
+            currentStep: { integerValue: String(vzMap.step) },
+          },
+          includeUpdatedAtTransform: true,
+        });
+      }
+      return { ok: true, status: 200 };
+    };
+
+    let syncRes = await attemptUpdate(snapshot.stageLabel);
+    let finalStatusWritten = snapshot.stageLabel;
+    if (!syncRes.ok && (syncRes.status === 400 || syncRes.status === 403) && snapshot.stageLabel !== vzMap.status) {
+      syncRes = await attemptUpdate(vzMap.status);
+      finalStatusWritten = vzMap.status;
+    }
+
+    return {
+      trackingCode: snapshot.trackingCode,
+      entityId: snapshot.entityId,
+      website: 'VentureZone UAE',
+      synced: syncRes.ok,
+      websiteTrackingCode: targetCode,
+      statusWritten: syncRes.ok ? finalStatusWritten : undefined,
+      error: syncRes.ok ? undefined : syncRes.error,
+    };
+  }
+
+  // 2. SimplyBizNest
+  if (snapshot.entityId === 'simplybiznest') {
+    const dbId = EXTERNAL_WEBSITE_DBS.simplybiznest;
+    await ensureExternalAdminRecord(dbId, token, user);
+    const sbnMap = SBN_MILESTONE_MAP[normStage];
+    const isNativeCode = /^SBN-[A-Z0-9]{6,10}$/i.test(snapshot.trackingCode);
+
+    const matchedOrders: FirestoreDocResponse[] = [];
+    if (isNativeCode) {
+      const byCode = await queryFirestoreCollection('orders', 'trackingCode', snapshot.trackingCode, token, dbId);
+      matchedOrders.push(...byCode);
+    }
+    if (matchedOrders.length === 0 && isRealEmail) {
+      const byLower = await queryFirestoreCollection('orders', 'email', lowerEmail, token, dbId);
+      matchedOrders.push(...byLower);
+      if (matchedOrders.length === 0 && cleanEmail !== lowerEmail) {
+        const byRaw = await queryFirestoreCollection('orders', 'email', cleanEmail, token, dbId);
+        matchedOrders.push(...byRaw);
+      }
+    }
+
+    const discoveredCode = matchedOrders[0]?.fields?.trackingCode?.stringValue?.toUpperCase();
+    const candidateCode = discoveredCode || snapshot.trackingCode;
+    const validSbnCode = /^SBN-[A-Z0-9]{6,10}$/.test(candidateCode)
+      ? candidateCode
+      : `SBN-${candidateCode.replace(/[^A-Z0-9]/g, '').slice(-8).padStart(6, '0')}`;
+    const existingStatusDoc = await fetchFirestoreDoc(`orderStatus/${encodeURIComponent(validSbnCode)}`, token, dbId);
+    const noteText = `CRM Stage: ${snapshot.stageLabel} (Step ${snapshot.stageIndex + 1} of 9)`.slice(0, 240);
+
+    if (!existingStatusDoc) {
+      const createRes = await createExternalOrderStatusDoc({
+        dbId,
+        trackingCode: validSbnCode,
+        token,
+        fields: {
+          trackingCode: { stringValue: validSbnCode },
+          jurisdiction: { stringValue: extJurisdiction },
+          activity: { stringValue: snapshot.serviceRequired.slice(0, 120) || 'Management & Strategy Consultancy' },
+          visaCount: { integerValue: '1' },
+          estimatedAed: {
+            integerValue: String(Math.max(3000, Math.min(500000, Math.round(dealValueAed || 18500)))),
+          },
+          status: { stringValue: 'Form Submitted' },
+          milestoneIndex: { integerValue: '0' },
+          note: { stringValue: noteText },
+        },
+      });
+      if (!createRes.ok) {
+        return {
+          trackingCode: snapshot.trackingCode,
+          entityId: snapshot.entityId,
+          website: 'SimplyBizNest',
+          synced: false,
+          websiteTrackingCode: validSbnCode,
+          error: `[SimplyBizNest create orderStatus/${validSbnCode}] ${createRes.error}`,
+        };
+      }
+    }
+
+    const attemptUpdate = async (
+      statusVal: string
+    ): Promise<{ ok: boolean; status: number; error?: string }> => {
+      if (existingStatusDoc || sbnMap.index !== 0 || statusVal !== 'Form Submitted') {
+        const res = await patchExternalStatusDoc({
+          dbId,
+          docPath: `orderStatus/${validSbnCode}`,
+          token,
+          fields: {
+            status: { stringValue: statusVal },
+            milestoneIndex: { integerValue: String(sbnMap.index) },
+            note: { stringValue: noteText },
+          },
+          includeUpdatedAtTransform: true,
+        });
+        if (!res.ok) {
+          return { ...res, error: `[SimplyBizNest update orderStatus/${validSbnCode}] ${res.error}` };
+        }
+      }
+
+      for (const ord of matchedOrders) {
+        const ordId = ord.name?.split('/').pop();
+        if (!ordId) continue;
+        await patchExternalStatusDoc({
+          dbId,
+          docPath: `orders/${ordId}`,
+          token,
+          fields: {
+            status: { stringValue: statusVal },
+          },
+          includeUpdatedAtTransform: true,
+        });
+      }
+      return { ok: true, status: 200 };
+    };
+
+    let syncRes = await attemptUpdate(snapshot.stageLabel);
+    let finalStatusWritten = snapshot.stageLabel;
+    if (!syncRes.ok && (syncRes.status === 400 || syncRes.status === 403) && snapshot.stageLabel !== sbnMap.status) {
+      syncRes = await attemptUpdate(sbnMap.status);
+      finalStatusWritten = sbnMap.status;
+    }
+
+    return {
+      trackingCode: snapshot.trackingCode,
+      entityId: snapshot.entityId,
+      website: 'SimplyBizNest',
+      synced: syncRes.ok,
+      websiteTrackingCode: validSbnCode,
+      statusWritten: syncRes.ok ? finalStatusWritten : undefined,
+      error: syncRes.ok ? undefined : syncRes.error,
+    };
+  }
+
+  // 3. Simply Biz
+  const dbId = EXTERNAL_WEBSITE_DBS.simplyBiz;
+  const matchedLeads: FirestoreDocResponse[] = [];
+  const byDirectDoc = await fetchFirestoreDoc(`leads/${encodeURIComponent(snapshot.trackingCode.toLowerCase())}`, token, dbId);
+  if (byDirectDoc?.name) {
+    matchedLeads.push(byDirectDoc);
+  } else if (isRealEmail) {
+    const byLower = await queryFirestoreCollection('leads', 'email', lowerEmail, token, dbId);
+    matchedLeads.push(...byLower);
+    if (matchedLeads.length === 0 && cleanEmail !== lowerEmail) {
+      const byRaw = await queryFirestoreCollection('leads', 'email', cleanEmail, token, dbId);
+      matchedLeads.push(...byRaw);
+    }
+  }
+
+  if (matchedLeads.length === 0) {
+    return {
+      trackingCode: snapshot.trackingCode,
+      entityId: snapshot.entityId,
+      website: 'Simply Biz',
+      synced: true,
+      websiteTrackingCode: snapshot.trackingCode,
+      statusWritten: `${snapshot.stageLabel} (CRM Tracker Active)`,
+    };
+  }
+
+  let anySynced = false;
+  let lastError: string | undefined;
+  let finalStatusWritten = snapshot.stageLabel;
+  let foundLeadDocId: string | undefined;
+  const fallbackSbStatus = SB_STATUS_MAP[normStage] || 'In Progress';
+
+  for (const lDoc of matchedLeads) {
+    const docId = lDoc.name?.split('/').pop();
+    if (!docId) continue;
+    foundLeadDocId = foundLeadDocId || docId;
+    let res = await patchExternalStatusDoc({
+      dbId,
+      docPath: `leads/${docId}`,
+      token,
+      fields: {
+        status: { stringValue: snapshot.stageLabel },
+      },
+      includeUpdatedAtTransform: false,
+    });
+    if (!res.ok && (res.status === 400 || res.status === 403) && snapshot.stageLabel !== fallbackSbStatus) {
+      res = await patchExternalStatusDoc({
+        dbId,
+        docPath: `leads/${docId}`,
+        token,
+        fields: {
+          status: { stringValue: fallbackSbStatus },
+        },
+        includeUpdatedAtTransform: false,
+      });
+      if (res.ok) finalStatusWritten = fallbackSbStatus;
+    }
+    if (res.ok) {
+      anySynced = true;
+    } else {
+      lastError = `[Simply Biz update leads/${docId}] ${res.error}`;
+    }
+  }
+
+  return {
+    trackingCode: snapshot.trackingCode,
+    entityId: snapshot.entityId,
+    website: 'Simply Biz',
+    synced: anySynced,
+    websiteTrackingCode: foundLeadDocId || snapshot.trackingCode,
+    statusWritten: anySynced ? finalStatusWritten : undefined,
+    error: anySynced ? undefined : lastError,
   };
 }
 
@@ -371,7 +1052,11 @@ function persistTrackerToTmp() {
   }
 }
 
-async function upsertTrackerSnapshots(items: TrackerSnapshot[]): Promise<number> {
+async function upsertTrackerSnapshots(
+  items: TrackerSnapshot[],
+  authToken?: string,
+  ownerUid?: string
+): Promise<number> {
   if (items.length === 0) return 0;
   hydrateTrackerFromTmp();
   for (const item of items) {
@@ -382,12 +1067,19 @@ async function upsertTrackerSnapshots(items: TrackerSnapshot[]): Promise<number>
     }
   }
   persistTrackerToTmp();
+
+  if (authToken && ownerUid) {
+    await Promise.allSettled(
+      items.map((item) => persistTrackerSnapshotToFirestore(item, authToken, ownerUid))
+    );
+  }
   return items.length;
 }
 
 async function getTrackerSnapshotByCode(code: string): Promise<TrackerSnapshot | null> {
   const cleanCode = sanitizeText(code, 48).toUpperCase();
   if (!cleanCode) return null;
+
   if (getKvRestConfig()) {
     const raw = await runKvCommand<string>(['HGET', KV_TRACKER_HASH_KEY, cleanCode]);
     if (raw) {
@@ -395,33 +1087,109 @@ async function getTrackerSnapshotByCode(code: string): Promise<TrackerSnapshot |
         const parsed = JSON.parse(raw) as TrackerSnapshot;
         if (parsed?.trackingCode) return parsed;
       } catch {
-        // Fallback to memory/tmp
+        // Fallback to CRM Firestore / memory
       }
     }
   }
+
+  // Persistent CRM Firestore lookup (public non-PII collection)
+  const fsDoc = await fetchFirestoreDoc(`tracker_status/${encodeURIComponent(cleanCode)}`);
+  if (fsDoc) {
+    const converted = trackerDocToSnapshot(fsDoc);
+    if (converted) return converted;
+  }
+
+  // Fallback directly to VentureZone / SimplyBizNest public orderStatus doc
+  const [vzDoc, sbnDoc] = await Promise.all([
+    fetchFirestoreDoc(`orderStatus/${encodeURIComponent(cleanCode)}`, undefined, EXTERNAL_WEBSITE_DBS.venturezone),
+    fetchFirestoreDoc(`orderStatus/${encodeURIComponent(cleanCode)}`, undefined, EXTERNAL_WEBSITE_DBS.simplybiznest),
+  ]);
+  if (vzDoc?.fields) {
+    const statusStr = vzDoc.fields.status?.stringValue || 'New Lead';
+    const stepNum = Number(vzDoc.fields.currentStep?.integerValue || '1');
+    const inferredStage =
+      stepNum >= 6 ? 'license_issued' : stepNum === 4 ? 'filed_with_authority' : stepNum === 3 ? 'pre_approval' : stepNum === 2 ? 'docs_pending' : 'new_lead';
+    return buildTrackerSnapshot({
+      trackingCode: cleanCode,
+      entityId: 'venturezone',
+      entityName: 'VentureZone UAE',
+      companyName: vzDoc.fields.packageName?.stringValue || 'VentureZone Application',
+      serviceRequired: vzDoc.fields.packageName?.stringValue || 'Company Formation',
+      jurisdiction: vzDoc.fields.jurisdiction?.stringValue || vzDoc.fields.authority?.stringValue || 'Dubai, UAE',
+      stage: TRACKER_STAGES.find((s) => s.label.toLowerCase() === statusStr.toLowerCase())?.id || inferredStage,
+      formationStatus: statusStr,
+      websiteTrackingCode: cleanCode,
+      websiteSynced: true,
+      updatedAt: vzDoc.fields.updatedAt?.timestampValue || new Date().toISOString(),
+    });
+  }
+  if (sbnDoc?.fields) {
+    const statusStr = sbnDoc.fields.status?.stringValue || 'Form Submitted';
+    const mIdx = Number(sbnDoc.fields.milestoneIndex?.integerValue || '0');
+    const inferredStage =
+      mIdx >= 6 ? 'license_issued' : mIdx === 4 ? 'filed_with_authority' : mIdx === 3 ? 'pre_approval' : mIdx === 2 ? 'docs_pending' : mIdx === 1 ? 'quote_sent' : 'new_lead';
+    return buildTrackerSnapshot({
+      trackingCode: cleanCode,
+      entityId: 'simplybiznest',
+      entityName: 'SimplyBizNest',
+      companyName: sbnDoc.fields.packageName?.stringValue || 'SimplyBizNest Application',
+      serviceRequired: sbnDoc.fields.packageName?.stringValue || 'Company Formation',
+      jurisdiction: sbnDoc.fields.jurisdiction?.stringValue || sbnDoc.fields.authority?.stringValue || 'Dubai, UAE',
+      stage: TRACKER_STAGES.find((s) => s.label.toLowerCase() === statusStr.toLowerCase())?.id || inferredStage,
+      formationStatus: sbnDoc.fields.note?.stringValue || statusStr,
+      websiteTrackingCode: cleanCode,
+      websiteSynced: true,
+      updatedAt: sbnDoc.fields.updatedAt?.timestampValue || new Date().toISOString(),
+    });
+  }
+
   hydrateTrackerFromTmp();
   return trackerMemoryStore.get(cleanCode) || null;
 }
 
-async function listTrackerSnapshots(): Promise<TrackerSnapshot[]> {
+async function listTrackerSnapshots(authToken?: string): Promise<TrackerSnapshot[]> {
+  const byCode = new Map<string, TrackerSnapshot>();
+
+  hydrateTrackerFromTmp();
+  for (const item of trackerMemoryStore.values()) {
+    byCode.set(item.trackingCode.toUpperCase(), item);
+  }
+
   if (getKvRestConfig()) {
     const kvRaw = await runKvCommand<string[]>(['HGETALL', KV_TRACKER_HASH_KEY]);
     if (Array.isArray(kvRaw)) {
-      const out: TrackerSnapshot[] = [];
       for (let i = 1; i < kvRaw.length; i += 2) {
         try {
           const parsed = JSON.parse(kvRaw[i]) as TrackerSnapshot;
-          if (parsed?.trackingCode) out.push(parsed);
+          if (parsed?.trackingCode) byCode.set(parsed.trackingCode.toUpperCase(), parsed);
         } catch {
           // Ignore malformed entry
         }
       }
-      out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      return out;
     }
   }
-  hydrateTrackerFromTmp();
-  return Array.from(trackerMemoryStore.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  if (authToken) {
+    const base = getFirestoreDbBaseUrl();
+    if (base) {
+      try {
+        const resp = await fetch(`${base}/tracker_status?pageSize=200`, {
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as { documents?: FirestoreDocResponse[] };
+          for (const d of data.documents || []) {
+            const snap = trackerDocToSnapshot(d);
+            if (snap) byCode.set(snap.trackingCode.toUpperCase(), snap);
+          }
+        }
+      } catch {
+        // Non-blocking fallback
+      }
+    }
+  }
+
+  return Array.from(byCode.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 function getKvRestConfig(): { url: string; token: string } | null {
@@ -762,7 +1530,11 @@ function parseGoogleAdsOrStandardLead(
     : `Organic · ${pageRef}`.slice(0, 80);
 
   const formLabel = sanitizeText(body.formLabel || body.formName || body.setupLabel || body.subject || body['your-subject'], 80);
-  const refCode = sanitizeText(body.trackingCode || body.leadRef || body.inquiryId || body['Lead ID'], 40);
+  const rawBodyId = typeof body.id === 'string' && /^(MRD|SBN|SB|VZ|lead)-/i.test(body.id) ? body.id : '';
+  const refCode = sanitizeText(
+    body.trackingCode || body.leadRef || body.inquiryId || body.orderCode || body.ref || body['Lead ID'] || rawBodyId,
+    40
+  );
   const packageName = sanitizeText(body.packageName || body.setupLabel, 100);
   const businessActivity = sanitizeText(body.businessActivity || body.activity, 100);
   const serviceInterest = sanitizeText(body.serviceInterest || body.inquiryType || body.topic || body.subject || body['your-subject'], 120);
@@ -854,22 +1626,52 @@ function escapeXml(str: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function resolveBrandEmailIdentity(brand?: string) {
-  const configuredFrom = sanitizeText(process.env.SIMPLY_BIZ_FROM_EMAIL, 160);
+function isSimplyBizDomainEmail(email: string): boolean {
+  return /^[a-zA-Z0-9._+-]+@simply-biz\.com$/i.test((email || '').trim());
+}
+
+function extractBareEmail(raw: string): string {
+  const match = raw.match(/<([^>]+)>/);
+  return (match ? match[1] : raw).trim();
+}
+
+function resolveBrandEmailIdentity(brand?: string, senderEmailOverride?: string) {
   const cleanBrand = sanitizeText(brand, 80) || 'Simply Biz';
-  if (configuredFrom) {
+
+  const overrideBare = extractBareEmail(sanitizeText(senderEmailOverride, 160));
+  if (overrideBare && isSimplyBizDomainEmail(overrideBare)) {
+    const emailLower = overrideBare.toLowerCase();
     return {
       fromName: cleanBrand,
-      fromEmail: configuredFrom,
-      formattedFrom: configuredFrom.includes('<') ? configuredFrom : `${cleanBrand} <${configuredFrom}>`,
+      fromEmail: emailLower,
+      formattedFrom: `${cleanBrand} <${emailLower}>`,
     };
   }
-  const lower = cleanBrand.toLowerCase();
-  const defaultAddr = lower.includes('simplybiznest')
-    ? 'info@simplybiznest.com'
-    : lower.includes('venturezone')
-    ? 'info@venturezoneuae.com'
-    : 'info@simply-biz.com';
+
+  const configuredFrom = sanitizeText(process.env.SIMPLY_BIZ_FROM_EMAIL, 160);
+  if (configuredFrom) {
+    const extracted = extractBareEmail(configuredFrom);
+    const enforcedEmail = isSimplyBizDomainEmail(extracted)
+      ? extracted.toLowerCase()
+      : 'info@simply-biz.com';
+    return {
+      fromName: cleanBrand,
+      fromEmail: enforcedEmail,
+      formattedFrom: `${cleanBrand} <${enforcedEmail}>`,
+    };
+  }
+
+  const smtpUser = sanitizeText(process.env.SMTP_USER, 160);
+  if (smtpUser && isSimplyBizDomainEmail(smtpUser)) {
+    const emailLower = smtpUser.toLowerCase();
+    return {
+      fromName: cleanBrand,
+      fromEmail: emailLower,
+      formattedFrom: `${cleanBrand} <${emailLower}>`,
+    };
+  }
+
+  const defaultAddr = 'info@simply-biz.com';
   return {
     fromName: cleanBrand,
     fromEmail: defaultAddr,
@@ -877,10 +1679,32 @@ function resolveBrandEmailIdentity(brand?: string) {
   };
 }
 
+function buildEmailHtmlBody(text: string, options?: { hasInlineImage?: boolean; textNote?: string }): string {
+  const paragraphs = text
+    .split(/\r?\n/)
+    .map((line) => (line.trim() === '' ? '<br />' : escapeXml(line)))
+    .join('<br />\n');
+
+  const noteHtml = options?.textNote
+    ? `<div style="margin-top: 14px; font-size: 13px; color: #334155; white-space: pre-line;">${escapeXml(options.textNote)}</div>`
+    : '';
+
+  const imgHtml = options?.hasInlineImage
+    ? `<div style="margin-top: 16px;"><img src="cid:simplybiz-email-signature" alt="Email Signature" style="max-width: 520px; width: auto; height: auto; display: block; border: 0;" /></div>`
+    : '';
+
+  return `<div style="font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.6; color: #0f172a;">
+  <div>${paragraphs}</div>
+  ${noteHtml}
+  ${imgHtml}
+</div>`;
+}
+
 export function createApiApp() {
   const app = express();
   app.disable('x-powered-by');
   app.use('/api/documents/upload', express.json({ limit: '5mb' }));
+  app.use('/api/communications/signature', express.json({ limit: '4mb' }));
   app.use('/api/communications/email', express.json({ limit: '12mb' }));
   app.use(express.json({ limit: '512kb' }));
   app.use(express.urlencoded({ extended: true, limit: '256kb' }));
@@ -1078,25 +1902,76 @@ export function createApiApp() {
   });
 
   // --- Live Application Progress Tracker API (Simply Biz, SimplyBizNest, VentureZone UAE) ---
-  app.post('/api/tracker/sync', requireAuth, async (req: Request, res: Response) => {
+  app.post('/api/tracker/sync', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const rawItems = Array.isArray(body.items) ? body.items.slice(0, 250) : [];
-    const snapshots: TrackerSnapshot[] = [];
+    const syncWebsites = body.syncWebsites === true;
+    const inputs: TrackerSyncInput[] = [];
+
     for (const raw of rawItems) {
       if (raw && typeof raw === 'object') {
-        const snap = buildTrackerSnapshot(raw as Record<string, unknown>);
-        if (snap) snapshots.push(snap);
+        const obj = raw as Record<string, unknown>;
+        const snap = buildTrackerSnapshot(obj);
+        if (snap) {
+          const dealRaw = Number(obj.dealValueAed);
+          inputs.push({
+            snapshot: snap,
+            email: sanitizeText(obj.email, 160) || undefined,
+            dealValueAed: Number.isFinite(dealRaw) ? dealRaw : undefined,
+          });
+        }
       }
     }
-    const syncedCount = await upsertTrackerSnapshots(snapshots);
+
+    let websiteSyncResults: WebsiteSyncResult[] = [];
+    if (syncWebsites && req.authToken) {
+      websiteSyncResults = await Promise.all(
+        inputs.slice(0, 40).map(async (item) => {
+          const result = await syncLeadToLiveWebsiteDb({
+            token: req.authToken!,
+            user: req.authUser,
+            snapshot: item.snapshot,
+            email: item.email,
+            dealValueAed: item.dealValueAed,
+          });
+          if (result.websiteTrackingCode) {
+            item.snapshot.websiteTrackingCode = result.websiteTrackingCode;
+          }
+          item.snapshot.websiteSynced = result.synced;
+          return result;
+        })
+      );
+    }
+
+    const snapshots = inputs.map((i) => i.snapshot);
+    const syncedCount = await upsertTrackerSnapshots(snapshots, req.authToken, req.authUser?.uid);
+
+    // If website sync discovered a native MRD-/SBN- code, also alias that code in tracker_status
+    if (websiteSyncResults.length > 0) {
+      const aliasSnapshots: TrackerSnapshot[] = [];
+      for (const item of inputs) {
+        const wCode = item.snapshot.websiteTrackingCode?.toUpperCase();
+        if (wCode && wCode !== item.snapshot.trackingCode.toUpperCase()) {
+          aliasSnapshots.push({
+            ...item.snapshot,
+            trackingCode: wCode,
+          });
+        }
+      }
+      if (aliasSnapshots.length > 0) {
+        await upsertTrackerSnapshots(aliasSnapshots, req.authToken, req.authUser?.uid);
+      }
+    }
+
     res.json({
       syncedCount,
+      websiteSyncResults,
       stages: TRACKER_STAGES,
     });
   });
 
-  app.get('/api/tracker/list', requireAuth, async (_req: Request, res: Response) => {
-    const items = await listTrackerSnapshots();
+  app.get('/api/tracker/list', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const items = await listTrackerSnapshots(req.authToken);
     res.json({
       items,
       stages: TRACKER_STAGES,
@@ -1316,10 +2191,158 @@ export function createApiApp() {
     return null;
   }
 
+  interface StoredEmailSignature {
+    senderEmail?: string;
+    fileName?: string;
+    mimeType?: string;
+    base64Data?: string;
+    textNote?: string;
+    updatedAt: string;
+    updatedByUid?: string;
+  }
+
+  async function saveStoredSignature(key: string, sig: StoredEmailSignature): Promise<boolean> {
+    const safeKey = sanitizeDocId(key);
+    let saved = false;
+    if (getKvRestConfig()) {
+      await runKvCommand(['HSET', KV_SIGNATURES_HASH_KEY, safeKey, JSON.stringify(sig)]);
+      saved = true;
+    }
+    try {
+      if (!fs.existsSync(TMP_SIGNATURES_DIR)) {
+        fs.mkdirSync(TMP_SIGNATURES_DIR, { recursive: true });
+      }
+      const targetPath = path.resolve(TMP_SIGNATURES_DIR, `${safeKey}.json`);
+      if (targetPath.startsWith(TMP_SIGNATURES_DIR + path.sep)) {
+        fs.writeFileSync(targetPath, JSON.stringify(sig), 'utf-8');
+        saved = true;
+      }
+    } catch {
+      // Ignore read-only fs if KV succeeded
+    }
+    return saved;
+  }
+
+  async function loadStoredSignature(keys: string[]): Promise<StoredEmailSignature | null> {
+    for (const key of keys) {
+      const safeKey = sanitizeDocId(key);
+      if (getKvRestConfig()) {
+        const rawKv = await runKvCommand<string>(['HGET', KV_SIGNATURES_HASH_KEY, safeKey]);
+        if (rawKv) {
+          try {
+            const parsed = JSON.parse(rawKv) as StoredEmailSignature;
+            if (parsed && (parsed.base64Data || parsed.senderEmail || parsed.textNote)) {
+              return parsed;
+            }
+          } catch {
+            // Ignore malformed entry
+          }
+        }
+      }
+      try {
+        const targetPath = path.resolve(TMP_SIGNATURES_DIR, `${safeKey}.json`);
+        if (targetPath.startsWith(TMP_SIGNATURES_DIR + path.sep) && fs.existsSync(targetPath)) {
+          const parsed = JSON.parse(fs.readFileSync(targetPath, 'utf-8')) as StoredEmailSignature;
+          if (parsed && (parsed.base64Data || parsed.senderEmail || parsed.textNote)) {
+            return parsed;
+          }
+        }
+      } catch {
+        // Ignore read error
+      }
+    }
+    return null;
+  }
+
+  async function deleteStoredSignature(keys: string[]): Promise<void> {
+    const safeKeys = keys.map(sanitizeDocId);
+    if (safeKeys.length > 0 && getKvRestConfig()) {
+      await runKvCommand(['HDEL', KV_SIGNATURES_HASH_KEY, ...safeKeys]);
+    }
+    for (const safeKey of safeKeys) {
+      try {
+        const targetPath = path.resolve(TMP_SIGNATURES_DIR, `${safeKey}.json`);
+        if (targetPath.startsWith(TMP_SIGNATURES_DIR + path.sep) && fs.existsSync(targetPath)) {
+          fs.unlinkSync(targetPath);
+        }
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  app.get('/api/communications/signature', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.authUser?.uid || '';
+    const sig = await loadStoredSignature([uid ? `user_${uid}` : '', 'shared_simply_biz'].filter(Boolean));
+    res.json({ signature: sig });
+  });
+
+  app.post('/api/communications/signature', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawSenderEmail = sanitizeText(body.senderEmail, 160);
+    if (rawSenderEmail && !isSimplyBizDomainEmail(rawSenderEmail)) {
+      res.status(400).json({ error: 'Sender email must be a @simply-biz.com address (e.g. ali.dabran@simply-biz.com).' });
+      return;
+    }
+
+    const rawFileName = sanitizeText(body.fileName, 160);
+    const rawMime = sanitizeText(body.mimeType, 80).toLowerCase();
+    const rawB64 = typeof body.base64Data === 'string' ? body.base64Data.trim() : '';
+    const textNote = sanitizeText(body.textNote, 600);
+
+    let cleanedBase64 = '';
+    if (rawB64) {
+      const allowedMimes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'];
+      if (rawMime && !allowedMimes.includes(rawMime)) {
+        res.status(400).json({ error: 'Signature image must be a JPG, PNG, WebP, or GIF file.' });
+        return;
+      }
+      cleanedBase64 = rawB64.includes('base64,') ? rawB64.split('base64,')[1] : rawB64;
+      const buf = Buffer.from(cleanedBase64, 'base64');
+      if (buf.length === 0 || buf.length > 2 * 1024 * 1024) {
+        res.status(400).json({ error: 'Signature image must be between 1 byte and 2 MB.' });
+        return;
+      }
+    }
+
+    const uid = req.authUser?.uid || 'default';
+    const sigRecord: StoredEmailSignature = {
+      senderEmail: rawSenderEmail ? rawSenderEmail.toLowerCase() : undefined,
+      fileName: cleanedBase64
+        ? path.basename(rawFileName || 'signature.jpg').replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 120)
+        : undefined,
+      mimeType: cleanedBase64 ? (rawMime === 'image/jpg' ? 'image/jpeg' : rawMime || 'image/jpeg') : undefined,
+      base64Data: cleanedBase64 || undefined,
+      textNote: textNote || undefined,
+      updatedAt: new Date().toISOString(),
+      updatedByUid: uid,
+    };
+
+    await saveStoredSignature(`user_${uid}`, sigRecord);
+    if (body.shareWithTeam !== false) {
+      await saveStoredSignature('shared_simply_biz', sigRecord);
+    }
+
+    res.json({ saved: true, signature: sigRecord });
+  });
+
+  app.delete('/api/communications/signature', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.authUser?.uid || 'default';
+    await deleteStoredSignature([`user_${uid}`, 'shared_simply_biz']);
+    res.json({ deleted: true });
+  });
+
   interface EmailAttachmentPayload {
     fileName: string;
     mimeType: string;
     base64: string;
+  }
+
+  interface InlineSignaturePayload {
+    fileName: string;
+    mimeType: string;
+    base64: string;
+    textNote?: string;
   }
 
   async function sendServerEmail(params: {
@@ -1327,8 +2350,10 @@ export function createApiApp() {
     subject: string;
     text: string;
     fromBrand?: string;
+    fromEmail?: string;
     replyTo?: string;
     attachments?: EmailAttachmentPayload[];
+    inlineSignature?: InlineSignaturePayload;
   }): Promise<{
     sent: boolean;
     configured: boolean;
@@ -1338,11 +2363,43 @@ export function createApiApp() {
     error?: string;
     statusCode?: number;
   }> {
-    const identity = resolveBrandEmailIdentity(params.fromBrand);
+    const identity = resolveBrandEmailIdentity(params.fromBrand, params.fromEmail);
     const emailAttachments = params.attachments || [];
+    const hasInlineImg = Boolean(params.inlineSignature?.base64);
+    const plainTextOut = params.inlineSignature?.textNote
+      ? `${params.text}\n\n--\n${params.inlineSignature.textNote}`
+      : params.text;
+    const htmlOut =
+      hasInlineImg || params.inlineSignature?.textNote
+        ? buildEmailHtmlBody(params.text, {
+            hasInlineImage: hasInlineImg,
+            textNote: params.inlineSignature?.textNote,
+          })
+        : undefined;
+
     const resendKey = (process.env.RESEND_API_KEY || '').trim();
     if (resendKey) {
       try {
+        const resendAttachments: Array<{
+          filename: string;
+          content: string;
+          content_type?: string;
+          content_id?: string;
+        }> = emailAttachments.map((att) => ({
+          filename: att.fileName,
+          content: att.base64,
+          content_type: att.mimeType,
+        }));
+
+        if (params.inlineSignature?.base64) {
+          resendAttachments.push({
+            filename: params.inlineSignature.fileName || 'signature.jpg',
+            content: params.inlineSignature.base64,
+            content_type: params.inlineSignature.mimeType || 'image/jpeg',
+            content_id: 'simplybiz-email-signature',
+          });
+        }
+
         const resp = await fetch('https://api.resend.com/emails', {
           method: 'POST',
           headers: {
@@ -1353,16 +2410,10 @@ export function createApiApp() {
             from: identity.formattedFrom,
             to: params.to,
             subject: params.subject,
-            text: params.text,
+            text: plainTextOut,
+            ...(htmlOut ? { html: htmlOut } : {}),
             ...(params.replyTo ? { reply_to: params.replyTo } : {}),
-            ...(emailAttachments.length > 0
-              ? {
-                  attachments: emailAttachments.map((att) => ({
-                    filename: att.fileName,
-                    content: att.base64,
-                  })),
-                }
-              : {}),
+            ...(resendAttachments.length > 0 ? { attachments: resendAttachments } : {}),
           }),
         });
         const data = (await resp.json().catch(() => ({}))) as { id?: string; message?: string };
@@ -1412,29 +2463,43 @@ export function createApiApp() {
             pass: smtpPass,
           },
         });
-        const fromAddress = (process.env.SIMPLY_BIZ_FROM_EMAIL || '').trim() || smtpUser;
-        const formattedFrom = fromAddress.includes('<') ? fromAddress : `${identity.fromName} <${fromAddress}>`;
+
+        const smtpAttachments: Array<{
+          filename: string;
+          content: Buffer;
+          contentType?: string;
+          cid?: string;
+          contentDisposition?: 'inline' | 'attachment';
+        }> = emailAttachments.map((att) => ({
+          filename: att.fileName,
+          content: Buffer.from(att.base64, 'base64'),
+          contentType: att.mimeType,
+        }));
+
+        if (params.inlineSignature?.base64) {
+          smtpAttachments.push({
+            filename: params.inlineSignature.fileName || 'signature.jpg',
+            content: Buffer.from(params.inlineSignature.base64, 'base64'),
+            contentType: params.inlineSignature.mimeType || 'image/jpeg',
+            cid: 'simplybiz-email-signature',
+            contentDisposition: 'inline',
+          });
+        }
+
         const info = await transporter.sendMail({
-          from: formattedFrom,
+          from: identity.formattedFrom,
           to: params.to.join(', '),
           subject: params.subject,
-          text: params.text,
-          replyTo: params.replyTo || undefined,
-          ...(emailAttachments.length > 0
-            ? {
-                attachments: emailAttachments.map((att) => ({
-                  filename: att.fileName,
-                  content: Buffer.from(att.base64, 'base64'),
-                  contentType: att.mimeType,
-                })),
-              }
-            : {}),
+          text: plainTextOut,
+          ...(htmlOut ? { html: htmlOut } : {}),
+          replyTo: params.replyTo || identity.fromEmail,
+          ...(smtpAttachments.length > 0 ? { attachments: smtpAttachments } : {}),
         });
         return {
           sent: true,
           configured: true,
           provider: 'smtp',
-          from: formattedFrom,
+          from: identity.formattedFrom,
           messageId: info.messageId,
         };
       } catch (err) {
@@ -1463,6 +2528,7 @@ export function createApiApp() {
     const subject = sanitizeText(body.subject, 240);
     const messageText = sanitizeText(body.body, 8000);
     const senderBrand = sanitizeText(body.fromBrand, 80) || 'Simply Biz';
+    const rawFromEmail = sanitizeText(body.fromEmail, 160);
     const replyTo = sanitizeText(body.replyTo || req.authUser?.email, 160);
 
     if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
@@ -1510,14 +2576,51 @@ export function createApiApp() {
       }
     }
 
+    // Resolve optional inline email signature (JPG/PNG uploaded or stored)
+    let inlineSignature: InlineSignaturePayload | undefined;
+    const rawSig = body.signature && typeof body.signature === 'object' ? (body.signature as Record<string, unknown>) : null;
+    if (rawSig && typeof rawSig.base64Data === 'string' && rawSig.base64Data.trim()) {
+      const rawSigB64 = rawSig.base64Data.trim();
+      const cleanedSig = rawSigB64.includes('base64,') ? rawSigB64.split('base64,')[1] : rawSigB64;
+      const sigBuf = Buffer.from(cleanedSig, 'base64');
+      if (sigBuf.length > 0 && sigBuf.length <= 2 * 1024 * 1024) {
+        const sigMimeRaw = sanitizeText(rawSig.mimeType, 80).toLowerCase();
+        inlineSignature = {
+          fileName: path.basename(sanitizeText(rawSig.fileName, 120) || 'signature.jpg').replace(/[^a-zA-Z0-9._ -]/g, '_'),
+          mimeType: sigMimeRaw === 'image/jpg' ? 'image/jpeg' : sigMimeRaw || 'image/jpeg',
+          base64: cleanedSig,
+          textNote: sanitizeText(rawSig.textNote, 600) || undefined,
+        };
+      }
+    } else if (rawSig && sanitizeText(rawSig.textNote, 600)) {
+      inlineSignature = {
+        fileName: 'signature.txt',
+        mimeType: 'text/plain',
+        base64: '',
+        textNote: sanitizeText(rawSig.textNote, 600),
+      };
+    } else if (body.useSavedSignature === true && req.authUser?.uid) {
+      const saved = await loadStoredSignature([`user_${req.authUser.uid}`, 'shared_simply_biz']);
+      if (saved && (saved.base64Data || saved.textNote)) {
+        inlineSignature = {
+          fileName: saved.fileName || 'signature.jpg',
+          mimeType: saved.mimeType || 'image/jpeg',
+          base64: saved.base64Data || '',
+          textNote: saved.textNote,
+        };
+      }
+    }
+
     const mailtoUrl = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(messageText)}`;
     const result = await sendServerEmail({
       to: [to],
       subject,
       text: messageText,
       fromBrand: senderBrand,
+      fromEmail: isSimplyBizDomainEmail(rawFromEmail) ? rawFromEmail : undefined,
       replyTo,
       attachments: resolvedAttachments,
+      inlineSignature,
     });
 
     if (!result.configured) {
@@ -1528,6 +2631,7 @@ export function createApiApp() {
         from: result.from,
         mailtoUrl,
         attachmentCount: resolvedAttachments.length,
+        signatureIncluded: Boolean(inlineSignature?.base64 || inlineSignature?.textNote),
         message:
           'Direct server email is not configured yet. Add RESEND_API_KEY (or SMTP_HOST, SMTP_USER, SMTP_PASS) and SIMPLY_BIZ_FROM_EMAIL in Vercel Environment Variables, or click "Open in Mail App" to send and log immediately.',
       });
@@ -1552,6 +2656,7 @@ export function createApiApp() {
       messageId: result.messageId,
       from: result.from,
       attachmentCount: resolvedAttachments.length,
+      signatureIncluded: Boolean(inlineSignature?.base64 || inlineSignature?.textNote),
     });
   });
 

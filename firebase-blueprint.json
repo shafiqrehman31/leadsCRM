@@ -355,6 +355,45 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "name", "subject", "body", "createdByUid", "createdByName", "ownerId", "createdAt", "updatedAt"]
+    },
+    "TrackerStatus": {
+      "title": "TrackerStatus",
+      "description": "Public non-PII live application progress projection keyed by application tracking code",
+      "type": "object",
+      "properties": {
+        "trackingCode": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "leadId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "websiteUrl": { "type": "string", "minLength": 8, "maxLength": 200 },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "serviceRequired": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "jurisdiction": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "new_lead",
+            "contacted",
+            "quote_sent",
+            "paid",
+            "docs_pending",
+            "pre_approval",
+            "signing",
+            "filed_with_authority",
+            "license_issued"
+          ]
+        },
+        "stageLabel": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "stageIndex": { "type": "integer", "minimum": 0, "maximum": 8 },
+        "progressPct": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "formationStatus": { "type": "string", "maxLength": 100 },
+        "websiteTrackingCode": { "type": "string", "maxLength": 60 },
+        "websiteSynced": { "type": "boolean" },
+        "ownerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["trackingCode", "leadId", "entityId", "entityName", "websiteUrl", "companyName", "serviceRequired", "jurisdiction", "stage", "stageLabel", "stageIndex", "progressPct", "ownerId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -409,6 +448,10 @@
     "/email_templates/{templateId}": {
       "schema": { "$ref": "#/entities/EmailTemplate" },
       "description": "Reusable CRM direct email templates with optional attachments"
+    },
+    "/tracker_status/{trackingCode}": {
+      "schema": { "$ref": "#/entities/TrackerStatus" },
+      "description": "Public non-PII live application progress tracker records keyed by tracking code"
     }
   }
 }

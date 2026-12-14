@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FileText,
   History,
+  Image as ImageIcon,
   Mail,
   MessageSquare,
   Paperclip,
@@ -1766,6 +1767,105 @@ function formatAttachmentBytes(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+interface EmailSignatureConfig {
+  senderEmail?: string;
+  fileName?: string;
+  mimeType?: string;
+  base64Data?: string;
+  textNote?: string;
+  updatedAt?: string;
+}
+
+const LOCAL_SIG_SHARED_KEY = 'emirates_crm_email_signature_v1:shared';
+
+function getLocalSigKey(uid: string): string {
+  return `emirates_crm_email_signature_v1:${uid || 'anon'}`;
+}
+
+function loadLocalSignature(uid: string): EmailSignatureConfig | null {
+  try {
+    const raw = localStorage.getItem(getLocalSigKey(uid)) || localStorage.getItem(LOCAL_SIG_SHARED_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as EmailSignatureConfig;
+    return parsed && (parsed.base64Data || parsed.senderEmail || parsed.textNote) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLocalSignature(uid: string, sig: EmailSignatureConfig | null) {
+  try {
+    if (!sig || (!sig.base64Data && !sig.senderEmail && !sig.textNote)) {
+      localStorage.removeItem(getLocalSigKey(uid));
+      localStorage.removeItem(LOCAL_SIG_SHARED_KEY);
+      return;
+    }
+    const serialized = JSON.stringify(sig);
+    localStorage.setItem(getLocalSigKey(uid), serialized);
+    localStorage.setItem(LOCAL_SIG_SHARED_KEY, serialized);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function isSimplyBizEmailInput(val: string): boolean {
+  return /^[a-zA-Z0-9._+-]+@simply-biz\.com$/i.test((val || '').trim());
+}
+
+async function prepareSignatureImage(file: File): Promise<{
+  fileName: string;
+  mimeType: string;
+  base64Data: string;
+}> {
+  const rawBase64 = await readFileAsBase64(file);
+  const rawMime = (file.type || 'image/jpeg').toLowerCase() === 'image/jpg' ? 'image/jpeg' : file.type || 'image/jpeg';
+
+  // Keep small JPGs as-is; optimize large images via canvas so email + storage stay fast & reliable
+  if (file.size <= 380 * 1024 && rawMime === 'image/jpeg') {
+    return {
+      fileName: file.name,
+      mimeType: 'image/jpeg',
+      base64Data: rawBase64,
+    };
+  }
+
+  try {
+    const dataUrl = `data:${rawMime};base64,${rawBase64}`;
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Invalid image file.'));
+      el.src = dataUrl;
+    });
+
+    const maxWidth = 720;
+    const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+    const targetW = Math.max(1, Math.round(img.width * scale));
+    const targetH = Math.max(1, Math.round(img.height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return { fileName: file.name, mimeType: rawMime, base64Data: rawBase64 };
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const outUrl = canvas.toDataURL('image/jpeg', 0.88);
+    const outB64 = outUrl.includes('base64,') ? outUrl.split('base64,')[1] : outUrl;
+    const jpgName = file.name.replace(/\.(png|webp|gif|jpeg|jpg)$/i, '') + '.jpg';
+    return {
+      fileName: jpgName,
+      mimeType: 'image/jpeg',
+      base64Data: outB64,
+    };
+  } catch {
+    return { fileName: file.name, mimeType: rawMime, base64Data: rawBase64 };
+  }
+}
+
 export const LeadCommsTab: React.FC<
   LeadTabCommonProps & {
     documents?: ComplianceDocument[];
@@ -1791,21 +1891,36 @@ export const LeadCommsTab: React.FC<
     callConfigured: boolean;
   } | null>(null);
 
-  const defaultBrandFromLead =
+  // All pipeline leads (venturezoneuae.com, simplybiznest.com, simply-biz.com) always send from simply-biz.com
+  const defaultBrandFromLead = 'Simply Biz';
+  const leadInquirySourceName =
     lead.entityId === 'simplybiznest'
       ? 'SimplyBizNest'
       : lead.entityId === 'venturezone'
       ? 'VentureZone UAE'
       : 'Simply Biz';
 
+  const initialLocalSig = loadLocalSignature(userUid);
+
   const [fromBrand, setFromBrand] = useState(defaultBrandFromLead);
+  const [senderEmail, setSenderEmail] = useState<string>(
+    initialLocalSig?.senderEmail || (isSimplyBizEmailInput(userEmail) ? userEmail : 'info@simply-biz.com')
+  );
   const [toEmail, setToEmail] = useState(lead.email);
   const [subject, setSubject] = useState(
     `${lead.leadCode ? `[${lead.leadCode}] ` : ''}UAE Company Setup Proposal — ${lead.companyName}`
   );
   const [body, setBody] = useState(
-    `Dear ${lead.contactName},\n\nThank you for connecting with ${defaultBrandFromLead} regarding ${lead.serviceRequired || lead.serviceType || 'your UAE business setup'} in ${lead.jurisdiction}.\n\nPlease find our initial consultation notes and let us know a convenient time to finalize your setup requirements.\n\nBest regards,\n${userName || 'Advisory Team'}\n${defaultBrandFromLead} Corporate Services`
+    `Dear ${lead.contactName},\n\nThank you for connecting with ${leadInquirySourceName} regarding ${lead.serviceRequired || lead.serviceType || 'your UAE business setup'} in ${lead.jurisdiction}.\n\nPlease find our initial consultation notes and let us know a convenient time to finalize your setup requirements.\n\nBest regards,\n${userName || 'Advisory Team'}\nSimply Biz Corporate Services`
   );
+
+  // Email Signature state (JPG/image + optional note)
+  const [signatureConfig, setSignatureConfig] = useState<EmailSignatureConfig | null>(initialLocalSig);
+  const [includeSignature, setIncludeSignature] = useState<boolean>(
+    Boolean(initialLocalSig?.base64Data || initialLocalSig?.textNote)
+  );
+  const [uploadingSignature, setUploadingSignature] = useState(false);
+  const [signatureFeedback, setSignatureFeedback] = useState<string | null>(null);
 
   // Direct email attachments state
   const [attachments, setAttachments] = useState<EmailComposerAttachment[]>([]);
@@ -1840,8 +1955,18 @@ export const LeadCommsTab: React.FC<
   const [callFeedback, setCallFeedback] = useState<string | null>(null);
 
   useEffect(() => {
+    setFromBrand('Simply Biz');
     setToEmail(lead.email);
     setSubject(`${lead.leadCode ? `[${lead.leadCode}] ` : ''}UAE Company Setup — ${lead.companyName}`);
+    const srcName =
+      lead.entityId === 'simplybiznest'
+        ? 'SimplyBizNest'
+        : lead.entityId === 'venturezone'
+        ? 'VentureZone UAE'
+        : 'Simply Biz';
+    setBody(
+      `Dear ${lead.contactName},\n\nThank you for connecting with ${srcName} regarding ${lead.serviceRequired || lead.serviceType || 'your UAE business setup'} in ${lead.jurisdiction}.\n\nPlease find our initial consultation notes and let us know a convenient time to finalize your setup requirements.\n\nBest regards,\n${userName || 'Advisory Team'}\nSimply Biz Corporate Services`
+    );
     setAttachments([]);
     setEmailFeedback(null);
   }, [lead.id]);
@@ -1851,18 +1976,50 @@ export const LeadCommsTab: React.FC<
     (async () => {
       try {
         const headers = await getAuthBearerHeader();
-        const resp = await fetch('/api/communications/status', { headers });
-        if (resp.ok && active) {
-          setCommStatus(await resp.json());
+        const [statusResp, sigResp] = await Promise.all([
+          fetch('/api/communications/status', { headers }),
+          fetch('/api/communications/signature', { headers }),
+        ]);
+
+        let serverDefaultFrom = 'info@simply-biz.com';
+        if (statusResp.ok && active) {
+          const statusData = (await statusResp.json()) as {
+            emailConfigured: boolean;
+            emailProvider: string;
+            defaultFromEmail: string;
+            callConfigured: boolean;
+          };
+          setCommStatus(statusData);
+          if (statusData.defaultFromEmail && isSimplyBizEmailInput(statusData.defaultFromEmail)) {
+            serverDefaultFrom = statusData.defaultFromEmail;
+          }
+        }
+
+        if (sigResp.ok && active) {
+          const sigData = (await sigResp.json()) as { signature?: EmailSignatureConfig | null };
+          if (sigData.signature && (sigData.signature.base64Data || sigData.signature.senderEmail || sigData.signature.textNote)) {
+            setSignatureConfig(sigData.signature);
+            saveLocalSignature(userUid, sigData.signature);
+            if (sigData.signature.base64Data || sigData.signature.textNote) {
+              setIncludeSignature(true);
+            }
+            if (sigData.signature.senderEmail && isSimplyBizEmailInput(sigData.signature.senderEmail)) {
+              setSenderEmail(sigData.signature.senderEmail);
+            }
+          } else if (!initialLocalSig?.senderEmail) {
+            setSenderEmail(
+              isSimplyBizEmailInput(userEmail) ? userEmail : serverDefaultFrom
+            );
+          }
         }
       } catch {
-        // Ignore
+        // Ignore non-fatal status/signature load failure
       }
     })();
     return () => {
       active = false;
     };
-  }, []);
+  }, [userUid]);
 
   const leadVaultDocs = documents.filter(
     (d) => d.leadId === lead.id && typeof d.storageUrl === 'string' && d.storageUrl.startsWith('/api/documents/file/')
@@ -1899,9 +2056,8 @@ export const LeadCommsTab: React.FC<
   };
 
   const applyCustomTemplate = (tpl: EmailTemplate) => {
-    if (tpl.fromBrand) {
-      setFromBrand(tpl.fromBrand);
-    }
+    // Keep sending identity under simply-biz.com even if a template mentions another entity
+    setFromBrand('Simply Biz');
     setSubject(substitutePlaceholders(tpl.subject));
     setBody(substitutePlaceholders(tpl.body));
 
@@ -1923,6 +2079,105 @@ export const LeadCommsTab: React.FC<
         return next;
       });
     }
+  };
+
+  const persistSignatureConfig = async (nextSig: EmailSignatureConfig | null) => {
+    saveLocalSignature(userUid, nextSig);
+    setSignatureConfig(nextSig);
+    try {
+      const headers = await getAuthBearerHeader();
+      if (!nextSig || (!nextSig.base64Data && !nextSig.senderEmail && !nextSig.textNote)) {
+        await fetch('/api/communications/signature', {
+          method: 'DELETE',
+          headers,
+        });
+        return;
+      }
+      await fetch('/api/communications/signature', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          ...nextSig,
+          shareWithTeam: true,
+        }),
+      });
+    } catch {
+      // Local persistence already succeeded
+    }
+  };
+
+  const handleUploadSignatureImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const validMime = /^image\/(jpeg|jpg|png|webp|gif)$/i.test(file.type) || /\.(jpg|jpeg|png|webp|gif)$/i.test(file.name);
+    if (!validMime) {
+      setSignatureFeedback('Please select a JPG, PNG, or WebP signature image.');
+      return;
+    }
+    if (file.size === 0 || file.size > 3 * 1024 * 1024) {
+      setSignatureFeedback('Signature image must be under 3 MB.');
+      return;
+    }
+
+    setUploadingSignature(true);
+    setSignatureFeedback(null);
+    try {
+      const prepared = await prepareSignatureImage(file);
+      const cleanSender = isSimplyBizEmailInput(senderEmail) ? senderEmail.trim().toLowerCase() : undefined;
+      const nextSig: EmailSignatureConfig = {
+        ...signatureConfig,
+        senderEmail: cleanSender || signatureConfig?.senderEmail,
+        fileName: prepared.fileName,
+        mimeType: prepared.mimeType,
+        base64Data: prepared.base64Data,
+        updatedAt: new Date().toISOString(),
+      };
+      await persistSignatureConfig(nextSig);
+      setIncludeSignature(true);
+      setSignatureFeedback(`Signature "${prepared.fileName}" uploaded and saved for outgoing emails.`);
+    } catch (err) {
+      setSignatureFeedback(err instanceof Error ? err.message : 'Unable to process signature image.');
+    } finally {
+      setUploadingSignature(false);
+    }
+  };
+
+  const handleRemoveSignatureImage = async () => {
+    setSignatureFeedback(null);
+    const cleanSender = isSimplyBizEmailInput(senderEmail) ? senderEmail.trim().toLowerCase() : undefined;
+    const nextSig: EmailSignatureConfig | null =
+      cleanSender || signatureConfig?.textNote
+        ? {
+            senderEmail: cleanSender,
+            textNote: signatureConfig?.textNote,
+            updatedAt: new Date().toISOString(),
+          }
+        : null;
+    await persistSignatureConfig(nextSig);
+    setIncludeSignature(Boolean(nextSig?.textNote));
+    setSignatureFeedback('Uploaded signature image removed.');
+  };
+
+  const handleSenderEmailBlur = async () => {
+    const clean = senderEmail.trim().toLowerCase();
+    if (!clean) {
+      const fallback = commStatus?.defaultFromEmail || 'info@simply-biz.com';
+      setSenderEmail(fallback);
+      return;
+    }
+    if (!isSimplyBizEmailInput(clean)) {
+      setSignatureFeedback('Sender email must end with @simply-biz.com (e.g. ali.dabran@simply-biz.com).');
+      return;
+    }
+    setSignatureFeedback(null);
+    const nextSig: EmailSignatureConfig = {
+      ...signatureConfig,
+      senderEmail: clean,
+      updatedAt: new Date().toISOString(),
+    };
+    await persistSignatureConfig(nextSig);
   };
 
   const handleUploadEmailAttachments = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2216,8 +2471,27 @@ export const LeadCommsTab: React.FC<
   const handleSendEmail = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWrite) return;
+    const cleanSender = senderEmail.trim().toLowerCase();
+    if (cleanSender && !isSimplyBizEmailInput(cleanSender)) {
+      setEmailFeedback({
+        type: 'error',
+        text: 'Pipeline emails must be sent from a @simply-biz.com address (e.g. ali.dabran@simply-biz.com or info@simply-biz.com).',
+      });
+      return;
+    }
+
     setSendingEmail(true);
     setEmailFeedback(null);
+
+    const activeSignature =
+      includeSignature && signatureConfig && (signatureConfig.base64Data || signatureConfig.textNote)
+        ? {
+            fileName: signatureConfig.fileName || 'signature.jpg',
+            mimeType: signatureConfig.mimeType || 'image/jpeg',
+            base64Data: signatureConfig.base64Data,
+            textNote: signatureConfig.textNote,
+          }
+        : undefined;
 
     try {
       const headers = await getAuthBearerHeader();
@@ -2229,7 +2503,10 @@ export const LeadCommsTab: React.FC<
           subject: subject.trim(),
           body,
           fromBrand,
-          replyTo: userEmail,
+          fromEmail: cleanSender || undefined,
+          replyTo: cleanSender || userEmail,
+          useSavedSignature: includeSignature,
+          signature: activeSignature,
           attachments: attachments.map((att) => ({
             docFileId: att.docFileId,
             fileName: att.fileName,
@@ -2244,6 +2521,7 @@ export const LeadCommsTab: React.FC<
         from?: string;
         mailtoUrl?: string;
         attachmentCount?: number;
+        signatureIncluded?: boolean;
         message?: string;
         error?: string;
       };
@@ -2257,11 +2535,11 @@ export const LeadCommsTab: React.FC<
           actorName: userName,
           actorEmail: userEmail,
           actionType: 'email_sent',
-          summary: `Sent email as ${fromBrand} to ${toEmail}${attachments.length > 0 ? ` (${attachments.length} attachment${attachments.length > 1 ? 's' : ''})` : ''}`,
+          summary: `Sent email from ${data.from || cleanSender || 'simply-biz.com'} to ${toEmail}${attachments.length > 0 ? ` (${attachments.length} attachment${attachments.length > 1 ? 's' : ''})` : ''}${data.signatureIncluded ? ' + JPG signature' : ''}`,
           details: `Subject: ${subject}${attNames ? ` | Attachments: ${attNames}` : ''}`,
         });
         onNotify({
-          title: `Email Sent as ${fromBrand}`,
+          title: `Email Sent via Simply Biz`,
           message: `To ${toEmail}: ${subject}`,
           type: 'lead',
           entityId: lead.entityId,
@@ -2269,15 +2547,15 @@ export const LeadCommsTab: React.FC<
         setAttachments([]);
         setEmailFeedback({
           type: 'success',
-          text: `Email delivered directly via ${data.from || fromBrand}${data.attachmentCount ? ` with ${data.attachmentCount} attachment(s)` : ''} and logged to file history.`,
+          text: `Email delivered directly from ${data.from || cleanSender || 'simply-biz.com'}${data.signatureIncluded ? ' with signature' : ''}${data.attachmentCount ? ` and ${data.attachmentCount} attachment(s)` : ''} — logged to file history.`,
         });
       } else if (data.configured === false) {
         setEmailFeedback({
           type: 'info',
           text:
             (data.message || 'Direct server email is not configured yet.') +
-            (attachments.length > 0
-              ? ` Note: Browser Mail App links cannot include file attachments (${attNames}); add RESEND_API_KEY or SMTP credentials in Vercel to deliver attachments directly.`
+            (activeSignature?.base64Data || attachments.length > 0
+              ? ' Note: Browser Mail App links cannot embed JPG signatures or file attachments; add RESEND_API_KEY or SMTP credentials in Vercel to deliver them directly.'
               : ''),
           mailtoUrl: data.mailtoUrl,
         });
@@ -2505,9 +2783,9 @@ export const LeadCommsTab: React.FC<
                 onChange={(e) => setTplBrand(e.target.value)}
                 className="px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F141F] text-slate-900 dark:text-white"
               >
-                <option value="Simply Biz">Simply Biz</option>
-                <option value="SimplyBizNest">SimplyBizNest</option>
-                <option value="VentureZone UAE">VentureZone UAE</option>
+                <option value="Simply Biz">Simply Biz (@simply-biz.com)</option>
+                <option value="SimplyBizNest via Simply Biz">SimplyBizNest via Simply Biz (@simply-biz.com)</option>
+                <option value="VentureZone UAE via Simply Biz">VentureZone UAE via Simply Biz (@simply-biz.com)</option>
               </select>
             </div>
 
@@ -2590,18 +2868,33 @@ export const LeadCommsTab: React.FC<
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <div className="space-y-1">
-            <label className="block text-[11px] text-slate-500 dark:text-slate-400">Send As Brand</label>
+            <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+              Send As (All sites send via simply-biz.com)
+            </label>
             <select
               value={fromBrand}
               onChange={(e) => setFromBrand(e.target.value)}
               className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] text-slate-900 dark:text-white"
             >
-              <option value="Simply Biz">Simply Biz (info@simply-biz.com)</option>
-              <option value="SimplyBizNest">SimplyBizNest (info@simplybiznest.com)</option>
-              <option value="VentureZone UAE">VentureZone UAE (info@venturezoneuae.com)</option>
+              <option value="Simply Biz">Simply Biz (@simply-biz.com)</option>
+              <option value="SimplyBizNest via Simply Biz">SimplyBizNest via Simply Biz (@simply-biz.com)</option>
+              <option value="VentureZone UAE via Simply Biz">VentureZone UAE via Simply Biz (@simply-biz.com)</option>
             </select>
+          </div>
+          <div className="space-y-1">
+            <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+              From Email (@simply-biz.com)
+            </label>
+            <input
+              type="email"
+              value={senderEmail}
+              onChange={(e) => setSenderEmail(e.target.value)}
+              onBlur={handleSenderEmailBlur}
+              placeholder="ali.dabran@simply-biz.com"
+              className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] text-slate-900 dark:text-white"
+            />
           </div>
           <div className="space-y-1">
             <label className="block text-[11px] text-slate-500 dark:text-slate-400">Client Email</label>
@@ -2635,6 +2928,78 @@ export const LeadCommsTab: React.FC<
             onChange={(e) => setBody(e.target.value)}
             className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] text-slate-900 dark:text-white"
           />
+        </div>
+
+        {/* Upload & Preview Email Signature (JPG / PNG) */}
+        <div className="p-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-medium cursor-pointer">
+                <ImageIcon className="w-3 h-3" />
+                <span>
+                  {uploadingSignature
+                    ? 'Uploading Signature...'
+                    : signatureConfig?.base64Data
+                    ? 'Replace JPG Signature'
+                    : 'Upload Email Signature (JPG)'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/jpg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                  disabled={!canWrite || uploadingSignature}
+                  onChange={handleUploadSignatureImage}
+                  className="hidden"
+                />
+              </label>
+
+              {signatureConfig?.base64Data && (
+                <button
+                  type="button"
+                  onClick={handleRemoveSignatureImage}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-[11px]"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Remove</span>
+                </button>
+              )}
+            </div>
+
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeSignature}
+                disabled={!signatureConfig?.base64Data && !signatureConfig?.textNote}
+                onChange={(e) => setIncludeSignature(e.target.checked)}
+                className="rounded border-slate-300 dark:border-slate-700"
+              />
+              <span>Include signature in outgoing emails</span>
+            </label>
+          </div>
+
+          {signatureConfig?.base64Data ? (
+            <div className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F141F] space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+                <span className="truncate font-mono">
+                  {signatureConfig.fileName || 'signature.jpg'}
+                  {senderEmail ? ` · Sender: ${senderEmail}` : ''}
+                </span>
+                <span>{includeSignature ? 'Active on send' : 'Paused'}</span>
+              </div>
+              <img
+                src={`data:${signatureConfig.mimeType || 'image/jpeg'};base64,${signatureConfig.base64Data}`}
+                alt="Uploaded email signature"
+                className="max-h-32 w-auto rounded border border-slate-200 dark:border-slate-800 bg-white object-contain"
+              />
+            </div>
+          ) : (
+            <p className="text-[11px] text-slate-400">
+              Upload a JPG/PNG email signature for <span className="font-mono">{senderEmail || 'ali.dabran@simply-biz.com'}</span> to embed inline at the bottom of every email.
+            </p>
+          )}
+
+          {signatureFeedback && (
+            <p className="text-[11px] text-emerald-600 dark:text-emerald-400">{signatureFeedback}</p>
+          )}
         </div>
 
         {/* Upload & Attach Documents Section */}
@@ -2748,7 +3113,7 @@ export const LeadCommsTab: React.FC<
             <span>
               {sendingEmail
                 ? 'Sending...'
-                : `Send as ${fromBrand}${attachments.length > 0 ? ` (${attachments.length} file${attachments.length > 1 ? 's' : ''})` : ''}`}
+                : `Send via ${senderEmail || 'simply-biz.com'}${attachments.length > 0 ? ` (${attachments.length} file${attachments.length > 1 ? 's' : ''})` : ''}`}
             </span>
           </button>
         </div>

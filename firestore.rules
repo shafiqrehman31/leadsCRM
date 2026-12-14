@@ -427,6 +427,41 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidTrackerStatus(data) {
+      return data.keys().hasAll([
+          'trackingCode', 'leadId', 'entityId', 'entityName', 'websiteUrl',
+          'companyName', 'serviceRequired', 'jurisdiction', 'stage', 'stageLabel',
+          'stageIndex', 'progressPct', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'trackingCode', 'leadId', 'entityId', 'entityName', 'websiteUrl',
+          'companyName', 'serviceRequired', 'jurisdiction', 'stage', 'stageLabel',
+          'stageIndex', 'progressPct', 'formationStatus', 'websiteTrackingCode',
+          'websiteSynced', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.trackingCode)
+        && isValidId(data.leadId)
+        && isValidId(data.entityId)
+        && data.entityName is string && data.entityName.size() >= 2 && data.entityName.size() <= 100
+        && data.websiteUrl is string && data.websiteUrl.size() >= 8 && data.websiteUrl.size() <= 200
+        && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 140
+        && data.serviceRequired is string && data.serviceRequired.size() >= 2 && data.serviceRequired.size() <= 120
+        && data.jurisdiction is string && data.jurisdiction.size() >= 2 && data.jurisdiction.size() <= 80
+        && data.stage in [
+          'new_lead', 'contacted', 'quote_sent', 'paid', 'docs_pending',
+          'pre_approval', 'signing', 'filed_with_authority', 'license_issued'
+        ]
+        && data.stageLabel is string && data.stageLabel.size() >= 2 && data.stageLabel.size() <= 60
+        && data.stageIndex is int && data.stageIndex >= 0 && data.stageIndex <= 8
+        && data.progressPct is int && data.progressPct >= 0 && data.progressPct <= 100
+        && (!('formationStatus' in data) || (data.formationStatus is string && data.formationStatus.size() <= 100))
+        && (!('websiteTrackingCode' in data) || (data.websiteTrackingCode is string && data.websiteTrackingCode.size() <= 60))
+        && (!('websiteSynced' in data) || data.websiteSynced is bool)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /test/connection {
@@ -787,6 +822,27 @@ service cloud.firestore {
           (canWriteLeadRole() && isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'subject', 'body', 'fromBrand', 'attachments', 'updatedAt']))
         );
       allow delete: if isValidId(templateId) && (isAdmin() || isOwner(existing().ownerId));
+    }
+
+    match /tracker_status/{trackingCode} {
+      allow get: if isValidId(trackingCode);
+      allow list: if isAdmin() || canWriteLeadRole();
+      allow create: if isSignedIn()
+        && isValidId(trackingCode)
+        && isValidTrackerStatus(incoming())
+        && incoming().trackingCode == trackingCode
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canWriteLeadRole();
+      allow update: if isSignedIn()
+        && isValidId(trackingCode)
+        && isValidTrackerStatus(incoming())
+        && incoming().trackingCode == existing().trackingCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && canWriteLeadRole();
+      allow delete: if isValidId(trackingCode) && isAdmin();
     }
   }
 }
