@@ -95,9 +95,17 @@ function WorkspaceApp() {
   const lastSyncSigRef = useRef<string>('');
   const lastTrackerSigRef = useRef<string>('');
   const drainingRef = useRef(false);
+  const isBootAdmin = (user?.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+  const isSuperAdmin =
+    isBootAdmin ||
+    hasAdminRecord ||
+    userProfile?.role === 'super_admin' ||
+    (myAccessGrant?.role === 'super_admin' && myAccessGrant.status !== 'suspended');
+
   const isOnline = useOnlineStatus();
   const { permission, requestPermission, dispatchNotification, markAsRead } = usePushNotifications(
-    user?.uid || null
+    user?.uid || null,
+    isSuperAdmin
   );
 
   useEffect(() => {
@@ -138,13 +146,6 @@ function WorkspaceApp() {
     });
     return () => unsub();
   }, []);
-
-  const isBootAdmin = (user?.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
-  const isSuperAdmin =
-    isBootAdmin ||
-    hasAdminRecord ||
-    userProfile?.role === 'super_admin' ||
-    (myAccessGrant?.role === 'super_admin' && myAccessGrant.status !== 'suspended');
 
   // Step 1: Subscribe to caller's own identity profile, admin record, and personal grant
   useEffect(() => {
@@ -261,7 +262,17 @@ function WorkspaceApp() {
           collection(db, 'notifications'),
           (snap) => {
             const items = snap.docs.map((d) => d.data() as PushNotificationItem);
-            items.sort((a, b) => (a.read === b.read ? 0 : a.read ? 1 : -1));
+            items.sort((a, b) => {
+              if (a.read !== b.read) return a.read ? 1 : -1;
+              const getMs = (n: PushNotificationItem) => {
+                const ts = n.createdAt as unknown as { toMillis?: () => number; seconds?: number } | undefined;
+                if (ts && typeof ts.toMillis === 'function') return ts.toMillis();
+                if (ts && typeof ts.seconds === 'number') return ts.seconds * 1000;
+                const m = n.id.match(/(\d{12,14})/);
+                return m?.[1] ? Number(m[1]) : 0;
+              };
+              return getMs(b) - getMs(a);
+            });
             setNotifications(items);
           },
           (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
@@ -418,7 +429,17 @@ function WorkspaceApp() {
           query(collection(db, 'notifications'), where('recipientUid', '==', uid)),
           (snap) => {
             const items = snap.docs.map((d) => d.data() as PushNotificationItem);
-            items.sort((a, b) => (a.read === b.read ? 0 : a.read ? 1 : -1));
+            items.sort((a, b) => {
+              if (a.read !== b.read) return a.read ? 1 : -1;
+              const getMs = (n: PushNotificationItem) => {
+                const ts = n.createdAt as unknown as { toMillis?: () => number; seconds?: number } | undefined;
+                if (ts && typeof ts.toMillis === 'function') return ts.toMillis();
+                if (ts && typeof ts.seconds === 'number') return ts.seconds * 1000;
+                const m = n.id.match(/(\d{12,14})/);
+                return m?.[1] ? Number(m[1]) : 0;
+              };
+              return getMs(b) - getMs(a);
+            });
             setNotifications(items);
           },
           () => {}

@@ -66,7 +66,13 @@ interface PipelineViewProps {
   superAdminEmails?: string[];
   openCreateModalSignal: number;
   initialSourceFilter?: 'all' | 'google_ads' | 'organic';
-  onNotify: (params: { title: string; message: string; type: 'lead' | 'automation' | 'sync' | 'document'; entityId: string }) => void;
+  onNotify: (params: {
+    title: string;
+    message: string;
+    type: 'lead' | 'automation' | 'sync' | 'document';
+    entityId: string;
+    onlyAdmins?: boolean;
+  }) => void;
 }
 
 type DrawerTab = 'details' | 'tasks' | 'docs' | 'comms' | 'history';
@@ -401,11 +407,13 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
         summary: `Moved stage: ${prevLabel} -> ${nextLabel}`,
       });
 
+      const trackingCode = resolveLeadTrackingCode(lead);
       onNotify({
-        title: `Moved: ${lead.companyName}`,
-        message: `Stage -> ${nextLabel}`,
+        title: `Status Updated (${trackingCode}): ${lead.contactName}`,
+        message: `${prevLabel} -> ${nextLabel} · Updated by ${userName || userEmail || 'Team Member'} (${lead.entityName})`,
         type: 'lead',
         entityId: lead.entityId,
+        onlyAdmins: true,
       });
 
       runMatchingAutomations({
@@ -417,61 +425,17 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
         onNotify,
       });
 
-      // Sync stage immediately to Live Application Progress Tracker & live website + notify Super Admins
+      // Sync stage immediately to Live Application Progress Tracker & live website (in-CRM admin notification already sent; no admin emails)
       (async () => {
         try {
           const headers = await getAuthBearerHeader();
-          const trackingCode = resolveLeadTrackingCode(lead);
           const syncSummary = await syncLeadWithLiveWebsite(updatedLead, nextStage, headers);
           if (activeLead?.id === lead.id) {
             setTrackerSyncNote(syncSummary);
           }
-
-          const entityAdmins = entities.find((ent) => ent.id === lead.entityId)?.superAdminEmails || [];
-          const mergedAdmins = Array.from(new Set([...superAdminEmails, ...entityAdmins]));
-          const resp = await fetch('/api/notifications/stage-change', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...headers,
-            },
-            body: JSON.stringify({
-              leadId: lead.id,
-              leadCode: trackingCode,
-              entityId: lead.entityId,
-              entityName: lead.entityName,
-              companyName: lead.companyName,
-              contactName: lead.contactName,
-              contactEmail: lead.email,
-              contactPhone: lead.phone,
-              fromStage: prevLabel,
-              toStage: nextLabel,
-              dealValueAed: lead.dealValueAed,
-              changedByName: userName,
-              changedByEmail: userEmail,
-              superAdminEmails: mergedAdmins,
-            }),
-          });
-          const data = (await resp.json().catch(() => ({}))) as {
-            sent?: boolean;
-            configured?: boolean;
-            recipients?: string[];
-            message?: string;
-            error?: string;
-          };
-          if (data.sent) {
-            setPipelineBanner(
-              `${syncSummary} Alert email sent to Super Admin(s): ${(data.recipients || []).join(', ')}.`
-            );
-          } else if (data.configured === false && data.message) {
-            setPipelineBanner(`${syncSummary} (${data.message})`);
-          } else if (!resp.ok && data.error) {
-            setPipelineBanner(`${syncSummary} Super Admin alert email failed: ${data.error}`);
-          } else {
-            setPipelineBanner(syncSummary);
-          }
-        } catch (emailErr) {
-          console.warn('Super Admin stage notification warning:', emailErr);
+          setPipelineBanner(`${syncSummary} Admin notified in CRM.`);
+        } catch (syncErr) {
+          console.warn('Pipeline stage live tracker sync warning:', syncErr);
         }
       })();
     } catch (err) {

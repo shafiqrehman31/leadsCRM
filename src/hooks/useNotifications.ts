@@ -3,7 +3,7 @@ import { useCallback, useState } from 'react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { NotificationType } from '../types/crm';
 
-export function usePushNotifications(userUid: string | null) {
+export function usePushNotifications(userUid: string | null, isSuperAdmin = false) {
   const [permission, setPermission] = useState<NotificationPermission>(
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'default'
   );
@@ -21,13 +21,15 @@ export function usePushNotifications(userUid: string | null) {
       message: string;
       type: NotificationType;
       entityId: string;
+      onlyAdmins?: boolean;
     }) => {
       if (!userUid) return;
       const notifId = `notif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const targetRecipientUid = params.onlyAdmins ? 'super_admins' : userUid;
       try {
         await setDoc(doc(db, 'notifications', notifId), {
           id: notifId,
-          recipientUid: userUid,
+          recipientUid: targetRecipientUid,
           title: params.title.slice(0, 140),
           message: params.message.slice(0, 400),
           type: params.type,
@@ -40,7 +42,12 @@ export function usePushNotifications(userUid: string | null) {
         handleFirestoreError(error, OperationType.CREATE, `notifications/${notifId}`);
       }
 
-      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      if (
+        (!params.onlyAdmins || isSuperAdmin) &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted'
+      ) {
         try {
           new Notification(params.title, {
             body: params.message,
@@ -51,7 +58,7 @@ export function usePushNotifications(userUid: string | null) {
         }
       }
     },
-    [userUid]
+    [userUid, isSuperAdmin]
   );
 
   const markAsRead = useCallback(async (notifId: string) => {

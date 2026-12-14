@@ -2682,102 +2682,22 @@ export function createApiApp() {
 
   app.post('/api/notifications/stage-change', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const entityId = sanitizeText(body.entityId, 64);
-    const entityName = sanitizeText(body.entityName, 120) || 'Emirates CRM';
-    const leadCode = sanitizeText(body.leadCode || body.leadId, 64) || 'LEAD';
     const companyName = sanitizeText(body.companyName, 140);
-    const contactName = sanitizeText(body.contactName, 120);
-    const contactEmail = sanitizeText(body.contactEmail, 160);
-    const contactPhone = sanitizeText(body.contactPhone, 40);
-    const fromStage = sanitizeText(body.fromStage, 80) || 'Previous Stage';
     const toStage = sanitizeText(body.toStage, 80);
-    const dealValueNum = Number(body.dealValueAed);
-    const dealValueAed = Number.isFinite(dealValueNum) && dealValueNum >= 0 ? dealValueNum : 0;
-    const changedByName = sanitizeText(body.changedByName, 120) || req.authUser?.email || 'Team Member';
-    const changedByEmail = sanitizeText(req.authUser?.email || body.changedByEmail, 160);
 
     if (!companyName || !toStage) {
       res.status(400).json({ error: 'Company name and destination pipeline stage are required.' });
       return;
     }
 
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    const recipientSet = new Set<string>([BOOTSTRAPPED_ADMIN_EMAIL]);
-
-    const envExtra = (process.env.SUPER_ADMIN_ALERT_EMAILS || '')
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter((s) => emailRegex.test(s));
-    for (const em of envExtra) recipientSet.add(em);
-
-    if (entityId && req.authToken) {
-      const firestoreAdmins = await fetchEntitySuperAdminEmails(req.authToken, entityId);
-      for (const em of firestoreAdmins) recipientSet.add(em);
-    }
-
-    if (Array.isArray(body.superAdminEmails)) {
-      for (const raw of body.superAdminEmails.slice(0, 20)) {
-        const clean = sanitizeText(raw, 160).toLowerCase();
-        if (emailRegex.test(clean)) recipientSet.add(clean);
-      }
-    }
-
-    const recipients = Array.from(recipientSet);
-    const subject = `[Pipeline Stage Changed] ${leadCode} · ${companyName}: ${fromStage} -> ${toStage}`;
-    const text = [
-      'Emirates Unified CRM — Pipeline Status Alert',
-      '',
-      `Lead ID: ${leadCode}`,
-      `Website / Entity: ${entityName}`,
-      `Company: ${companyName}`,
-      contactName ? `Contact: ${contactName}` : '',
-      contactPhone ? `Phone / WhatsApp: ${contactPhone}` : '',
-      contactEmail ? `Client Email: ${contactEmail}` : '',
-      `Stage Change: ${fromStage}  -->  ${toStage}`,
-      `Deal Value: AED ${dealValueAed.toLocaleString('en-US')}`,
-      `Changed By: ${changedByName}${changedByEmail ? ` (${changedByEmail})` : ''}`,
-      `Updated At (UTC): ${new Date().toISOString()}`,
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    const result = await sendServerEmail({
-      to: recipients,
-      subject,
-      text,
-      fromBrand: entityName,
-      replyTo: changedByEmail || undefined,
-    });
-
-    if (!result.configured) {
-      res.json({
-        sent: false,
-        configured: false,
-        recipients,
-        provider: 'none',
-        message:
-          'Stage updated in CRM, but no server email provider is configured (add RESEND_API_KEY or SMTP_HOST/SMTP_USER/SMTP_PASS in Environment Variables to deliver Super Admin alert emails).',
-      });
-      return;
-    }
-
-    if (!result.sent) {
-      res.status(result.statusCode || 502).json({
-        sent: false,
-        configured: true,
-        recipients,
-        provider: result.provider,
-        error: result.error || 'Failed to send Super Admin notification email.',
-      });
-      return;
-    }
-
+    // Pipeline status updates are now delivered exclusively as in-CRM notifications to admins (no emails sent).
     res.json({
-      sent: true,
+      sent: false,
       configured: true,
-      recipients,
-      provider: result.provider,
-      messageId: result.messageId,
+      skippedEmail: true,
+      inAppOnly: true,
+      recipients: [],
+      message: 'Stage-change alert emails are disabled; admins receive updates inside CRM notifications.',
     });
   });
 
