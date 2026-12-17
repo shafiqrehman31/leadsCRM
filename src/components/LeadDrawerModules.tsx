@@ -97,6 +97,23 @@ export interface LeadTabCommonProps {
   onNotify: (params: { title: string; message: string; type: 'lead' | 'automation' | 'sync' | 'document'; entityId: string }) => void;
 }
 
+const DUMMY_SALESPERSON_NAMES = new Set(['nadia haddad', 'omar farooq']);
+const DUMMY_SALESPERSON_IDS = new Set(['tm_nadia_02', 'tm_omar_03', 'adv_nadia_02', 'adv_omar_03']);
+
+function filterRealTeamMembers(members: TeamDirectoryMember[]): TeamDirectoryMember[] {
+  const seen = new Set<string>();
+  const result: TeamDirectoryMember[] = [];
+  for (const m of members) {
+    const idLower = (m.id || '').trim().toLowerCase();
+    const nameLower = (m.displayName || '').trim().toLowerCase();
+    if (!nameLower || DUMMY_SALESPERSON_IDS.has(idLower) || DUMMY_SALESPERSON_NAMES.has(nameLower)) continue;
+    if (seen.has(nameLower)) continue;
+    seen.add(nameLower);
+    result.push(m);
+  }
+  return result;
+}
+
 // ============================================================================
 // 1. DETAILS TAB (Sections A, B, C + Notes)
 // ============================================================================
@@ -206,7 +223,10 @@ export const LeadDetailsFormTab: React.FC<LeadTabCommonProps> = ({
     setSaving(true);
     setDetailsFeedback(null);
 
-    const matchedMember = teamMembers.find((m) => m.displayName === assignedToName);
+    const matchedMember = teamMembers.find(
+      (m) => m.displayName.trim().toLowerCase() === assignedToName.trim().toLowerCase()
+    );
+    const resolvedAssignedName = matchedMember?.displayName || (assignedToName || lead.assignedToName).trim();
     const candidateUid = matchedMember?.id?.replace(/^tm_/, '') || lead.assignedToUid;
     const nextAssignedUid = /^[a-zA-Z0-9_-]{2,128}$/.test(candidateUid) ? candidateUid : lead.assignedToUid;
     const nextDealValue = Math.max(0, Number(dealValueAed) || 0);
@@ -222,7 +242,7 @@ export const LeadDetailsFormTab: React.FC<LeadTabCommonProps> = ({
       jurisdiction: jurisdiction.trim().slice(0, 80) || 'Dubai',
       serviceType: serviceRequired || lead.serviceType || 'Company Formation',
       assignedToUid: nextAssignedUid,
-      assignedToName: (assignedToName || lead.assignedToName).trim().slice(0, 120),
+      assignedToName: resolvedAssignedName.slice(0, 120),
       priority,
       nextFollowUpAt: nextFollowUpAt.slice(0, 40),
       notes: notes.slice(0, FIELD_LIMITS.notesMax),
@@ -670,19 +690,31 @@ export const LeadDetailsFormTab: React.FC<LeadTabCommonProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           <div className="space-y-1">
             <label className="block text-[11px] text-slate-500 dark:text-slate-400">Assigned Salesperson</label>
-            <select
-              disabled={disabled}
-              value={assignedToName}
-              onChange={(e) => setAssignedToName(e.target.value)}
-              className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] text-slate-900 dark:text-white"
-            >
-              <option value={assignedToName}>{assignedToName}</option>
-              {teamMembers
-                .filter((m) => m.displayName !== assignedToName)
-                .map((m) => (
-                  <option key={m.id} value={m.displayName}>{m.displayName}</option>
-                ))}
-            </select>
+            {(() => {
+              const selectableMembers = filterRealTeamMembers(teamMembers);
+              const normalizedVal = assignedToName.trim().toLowerCase();
+              const matchedMember = selectableMembers.find(
+                (m) => m.displayName.trim().toLowerCase() === normalizedVal
+              );
+              const selectValue = matchedMember ? matchedMember.displayName : assignedToName;
+              return (
+                <select
+                  disabled={disabled}
+                  value={selectValue}
+                  onChange={(e) => setAssignedToName(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] text-slate-900 dark:text-white"
+                >
+                  {!matchedMember && (
+                    <option value={assignedToName}>Select Salesperson...</option>
+                  )}
+                  {selectableMembers.map((m) => (
+                    <option key={m.id} value={m.displayName}>
+                      {m.displayName}
+                    </option>
+                  ))}
+                </select>
+              );
+            })()}
           </div>
           <div className="space-y-1">
             <label className="block text-[11px] text-slate-500 dark:text-slate-400">Lead Priority</label>
@@ -1032,18 +1064,30 @@ export const LeadTasksTab: React.FC<
             </div>
             <div className="space-y-1">
               <label className="block text-[11px] text-slate-500 dark:text-slate-400">Assignee</label>
-              <select
-                value={assigneeName}
-                onChange={(e) => setAssigneeName(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] text-slate-900 dark:text-white"
-              >
-                <option value={assigneeName}>{assigneeName}</option>
-                {teamMembers
-                  .filter((m) => m.displayName !== assigneeName)
-                  .map((m) => (
-                    <option key={m.id} value={m.displayName}>{m.displayName}</option>
-                  ))}
-              </select>
+              {(() => {
+                const selectableMembers = filterRealTeamMembers(teamMembers);
+                const normalizedVal = assigneeName.trim().toLowerCase();
+                const matchedMember = selectableMembers.find(
+                  (m) => m.displayName.trim().toLowerCase() === normalizedVal
+                );
+                const selectValue = matchedMember ? matchedMember.displayName : assigneeName;
+                return (
+                  <select
+                    value={selectValue}
+                    onChange={(e) => setAssigneeName(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] text-slate-900 dark:text-white"
+                  >
+                    {!matchedMember && (
+                      <option value={assigneeName}>Select Assignee...</option>
+                    )}
+                    {selectableMembers.map((m) => (
+                      <option key={m.id} value={m.displayName}>
+                        {m.displayName}
+                      </option>
+                    ))}
+                  </select>
+                );
+              })()}
             </div>
           </div>
 
@@ -1740,7 +1784,17 @@ interface EmailComposerAttachment {
   fileSizeBytes?: number;
   base64Data?: string;
   docFileId?: string;
-  sourceLabel: 'Upload' | 'Lead Doc' | 'Template';
+  companyProfile?: boolean;
+  sourceLabel: 'Upload' | 'Lead Doc' | 'Template' | 'Company Profile';
+}
+
+interface CompanyProfilePdfMeta {
+  exists: boolean;
+  fileName?: string;
+  mimeType?: string;
+  fileSizeBytes?: number;
+  updatedAt?: string;
+  updatedByName?: string;
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -1927,6 +1981,12 @@ export const LeadCommsTab: React.FC<
   const [saveUploadsToLeadDocs, setSaveUploadsToLeadDocs] = useState(true);
   const [uploadingEmailFile, setUploadingEmailFile] = useState(false);
 
+  // Company Profile PDF (shared Company Proposal) state
+  const [companyProfileMeta, setCompanyProfileMeta] = useState<CompanyProfilePdfMeta | null>(null);
+  const [uploadingCompanyProfile, setUploadingCompanyProfile] = useState(false);
+  const [downloadingCompanyProfile, setDownloadingCompanyProfile] = useState(false);
+  const [companyProfileFeedback, setCompanyProfileFeedback] = useState<string | null>(null);
+
   // Custom Email Template builder state
   const [showAddTemplate, setShowAddTemplate] = useState(false);
   const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
@@ -1976,9 +2036,10 @@ export const LeadCommsTab: React.FC<
     (async () => {
       try {
         const headers = await getAuthBearerHeader();
-        const [statusResp, sigResp] = await Promise.all([
+        const [statusResp, sigResp, profileResp] = await Promise.all([
           fetch('/api/communications/status', { headers }),
           fetch('/api/communications/signature', { headers }),
+          fetch('/api/communications/company-profile', { headers }),
         ]);
 
         let serverDefaultFrom = 'info@simply-biz.com';
@@ -2019,8 +2080,13 @@ export const LeadCommsTab: React.FC<
             }
           }
         }
+
+        if (profileResp.ok && active) {
+          const profileData = (await profileResp.json()) as CompanyProfilePdfMeta;
+          setCompanyProfileMeta(profileData);
+        }
       } catch {
-        // Ignore non-fatal status/signature load failure
+        // Ignore non-fatal status/signature/profile load failure
       }
     })();
     return () => {
@@ -2185,6 +2251,151 @@ export const LeadCommsTab: React.FC<
       updatedAt: new Date().toISOString(),
     };
     await persistSignatureConfig(nextSig);
+  };
+
+  const isCompanyProfileAttached = attachments.some(
+    (att) => att.companyProfile === true || att.docFileId === 'company_profile_pdf'
+  );
+
+  const handleToggleCompanyProfileAttachment = () => {
+    if (!companyProfileMeta?.exists || !companyProfileMeta.fileName) return;
+    setCompanyProfileFeedback(null);
+    if (isCompanyProfileAttached) {
+      setAttachments((prev) =>
+        prev.filter((att) => !(att.companyProfile === true || att.docFileId === 'company_profile_pdf'))
+      );
+      return;
+    }
+    if (attachments.length >= 5) {
+      setEmailFeedback({ type: 'info', text: 'Maximum 5 attachments allowed per email.' });
+      return;
+    }
+    setAttachments((prev) => [
+      ...prev,
+      {
+        id: 'company_profile_pdf',
+        docFileId: 'company_profile_pdf',
+        companyProfile: true,
+        fileName: companyProfileMeta.fileName || 'SimplyBiz-Company-Profile.pdf',
+        mimeType: companyProfileMeta.mimeType || 'application/pdf',
+        fileSizeBytes: companyProfileMeta.fileSizeBytes,
+        sourceLabel: 'Company Profile',
+      },
+    ]);
+  };
+
+  const handleUploadCompanyProfilePdf = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    if (!isPdf) {
+      setCompanyProfileFeedback('Please select a PDF file (.pdf) for the Company Profile.');
+      return;
+    }
+    const maxBytes = Math.floor(3.2 * 1024 * 1024);
+    if (file.size === 0 || file.size > maxBytes) {
+      setCompanyProfileFeedback('Company Profile PDF must be under 3.2 MB.');
+      return;
+    }
+
+    setUploadingCompanyProfile(true);
+    setCompanyProfileFeedback(null);
+    try {
+      const base64Data = await readFileAsBase64(file);
+      const headers = await getAuthBearerHeader();
+      const resp = await fetch('/api/communications/company-profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: 'application/pdf',
+          base64Data,
+          updatedByName: userName || userEmail || 'Admin',
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        saved?: boolean;
+        profile?: CompanyProfilePdfMeta;
+        error?: string;
+      };
+      if (!resp.ok || !data.profile) {
+        setCompanyProfileFeedback(data.error || 'Could not upload Company Profile PDF.');
+        return;
+      }
+      setCompanyProfileMeta(data.profile);
+      setCompanyProfileFeedback(`"${data.profile.fileName}" saved and ready to attach to client proposals.`);
+
+      // Automatically attach or update the attachment in current email draft
+      setAttachments((prev) => {
+        const withoutOld = prev.filter((att) => !(att.companyProfile === true || att.docFileId === 'company_profile_pdf'));
+        if (withoutOld.length >= 5) return withoutOld;
+        return [
+          ...withoutOld,
+          {
+            id: 'company_profile_pdf',
+            docFileId: 'company_profile_pdf',
+            companyProfile: true,
+            fileName: data.profile!.fileName || file.name,
+            mimeType: 'application/pdf',
+            fileSizeBytes: data.profile!.fileSizeBytes || file.size,
+            sourceLabel: 'Company Profile',
+          },
+        ];
+      });
+    } catch (err) {
+      setCompanyProfileFeedback(err instanceof Error ? err.message : 'Unable to upload Company Profile PDF.');
+    } finally {
+      setUploadingCompanyProfile(false);
+    }
+  };
+
+  const handleDownloadCompanyProfilePdf = async () => {
+    if (!companyProfileMeta?.exists) return;
+    setDownloadingCompanyProfile(true);
+    setCompanyProfileFeedback(null);
+    try {
+      const headers = await getAuthBearerHeader();
+      const resp = await fetch('/api/communications/company-profile/file', { headers });
+      if (!resp.ok) {
+        setCompanyProfileFeedback('Company Profile PDF could not be downloaded from server.');
+        return;
+      }
+      const blob = await resp.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = companyProfileMeta.fileName || 'SimplyBiz-Company-Profile.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(objectUrl);
+    } catch {
+      setCompanyProfileFeedback('Failed to download Company Profile PDF.');
+    } finally {
+      setDownloadingCompanyProfile(false);
+    }
+  };
+
+  const handleRemoveCompanyProfilePdf = async () => {
+    setCompanyProfileFeedback(null);
+    try {
+      const headers = await getAuthBearerHeader();
+      const resp = await fetch('/api/communications/company-profile', {
+        method: 'DELETE',
+        headers,
+      });
+      if (resp.ok) {
+        setCompanyProfileMeta({ exists: false });
+        setAttachments((prev) =>
+          prev.filter((att) => !(att.companyProfile === true || att.docFileId === 'company_profile_pdf'))
+        );
+        setCompanyProfileFeedback('Company Profile PDF removed.');
+      }
+    } catch {
+      setCompanyProfileFeedback('Could not remove Company Profile PDF.');
+    }
   };
 
   const handleUploadEmailAttachments = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2517,6 +2728,7 @@ export const LeadCommsTab: React.FC<
           signature: activeSignature,
           attachments: attachments.map((att) => ({
             docFileId: att.docFileId,
+            companyProfile: att.companyProfile,
             fileName: att.fileName,
             mimeType: att.mimeType,
             base64Data: att.base64Data,
@@ -3007,6 +3219,98 @@ export const LeadCommsTab: React.FC<
 
           {signatureFeedback && (
             <p className="text-[11px] text-emerald-600 dark:text-emerald-400">{signatureFeedback}</p>
+          )}
+        </div>
+
+        {/* Company Profile PDF (Company Proposal) */}
+        <div className="p-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <FileText className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+                  Company Profile PDF (Company Proposal)
+                </p>
+                {companyProfileMeta?.exists ? (
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                    {companyProfileMeta.fileName}
+                    {companyProfileMeta.fileSizeBytes
+                      ? ` · ${formatAttachmentBytes(companyProfileMeta.fileSizeBytes)}`
+                      : ''}
+                    {companyProfileMeta.updatedByName ? ` · Uploaded by ${companyProfileMeta.updatedByName}` : ''}
+                  </p>
+                ) : (
+                  <p className="text-[10px] text-slate-400">
+                    Upload the Simply Biz Company Profile PDF once so any team member can attach it to client proposals.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {companyProfileMeta?.exists && (
+                <>
+                  <button
+                    type="button"
+                    disabled={!canWrite || (!isCompanyProfileAttached && attachments.length >= 5)}
+                    onClick={handleToggleCompanyProfileAttachment}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold border transition-colors ${
+                      isCompanyProfileAttached
+                        ? 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700'
+                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                    } disabled:opacity-50`}
+                  >
+                    <Paperclip className="w-3 h-3" />
+                    <span>{isCompanyProfileAttached ? 'Company Profile Attached' : 'Attach Company Profile'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingCompanyProfile}
+                    onClick={handleDownloadCompanyProfilePdf}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F141F] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px]"
+                    title="Download Company Profile PDF"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>{downloadingCompanyProfile ? '...' : 'PDF'}</span>
+                  </button>
+                </>
+              )}
+
+              {(isAdmin || !companyProfileMeta?.exists) && canWrite && (
+                <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-[11px] font-medium cursor-pointer">
+                  <Upload className="w-3 h-3" />
+                  <span>
+                    {uploadingCompanyProfile
+                      ? 'Uploading...'
+                      : companyProfileMeta?.exists
+                      ? 'Replace PDF'
+                      : 'Upload Company Profile PDF'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    disabled={!canWrite || uploadingCompanyProfile}
+                    onChange={handleUploadCompanyProfilePdf}
+                    className="hidden"
+                  />
+                </label>
+              )}
+
+              {isAdmin && companyProfileMeta?.exists && (
+                <button
+                  type="button"
+                  onClick={handleRemoveCompanyProfilePdf}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-[11px]"
+                  title="Remove stored Company Profile PDF"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {companyProfileFeedback && (
+            <p className="text-[11px] text-emerald-600 dark:text-emerald-400">{companyProfileFeedback}</p>
           )}
         </div>
 

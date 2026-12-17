@@ -319,10 +319,12 @@ interface QueuedLeadItem {
 const TMP_QUEUE_PATH = '/tmp/emirates_crm_pending_leads.json';
 const TMP_DOCS_DIR = '/tmp/emirates_crm_docs';
 const TMP_SIGNATURES_DIR = '/tmp/emirates_crm_signatures';
+const TMP_COMPANY_PROFILE_PATH = '/tmp/emirates_crm_company_profile.json';
 const TMP_TRACKER_PATH = '/tmp/emirates_crm_tracker.json';
 const KV_HASH_KEY = 'emirates_crm:pending_leads';
 const KV_DOCS_HASH_KEY = 'emirates_crm:doc_files';
 const KV_SIGNATURES_HASH_KEY = 'emirates_crm:email_signatures';
+const KV_COMPANY_PROFILE_HASH_KEY = 'emirates_crm:company_profile_pdf';
 const KV_TRACKER_HASH_KEY = 'emirates_crm:tracker_status';
 const pendingWebhookLeads: QueuedLeadItem[] = [];
 const recentLeadFingerprints = new Map<string, number>();
@@ -2339,6 +2341,155 @@ export function createApiApp() {
     res.json({ deleted: true });
   });
 
+  interface StoredCompanyProfilePdf {
+    fileName: string;
+    mimeType: string;
+    fileSizeBytes: number;
+    base64Data: string;
+    updatedAt: string;
+    updatedByUid?: string;
+    updatedByName?: string;
+  }
+
+  async function saveStoredCompanyProfilePdf(profile: StoredCompanyProfilePdf): Promise<boolean> {
+    let saved = false;
+    if (getKvRestConfig()) {
+      await runKvCommand(['HSET', KV_COMPANY_PROFILE_HASH_KEY, 'default', JSON.stringify(profile)]);
+      saved = true;
+    }
+    try {
+      fs.writeFileSync(TMP_COMPANY_PROFILE_PATH, JSON.stringify(profile), 'utf-8');
+      saved = true;
+    } catch {
+      // Ignore read-only fs if KV succeeded
+    }
+    return saved;
+  }
+
+  async function loadStoredCompanyProfilePdf(): Promise<StoredCompanyProfilePdf | null> {
+    if (getKvRestConfig()) {
+      const rawKv = await runKvCommand<string>(['HGET', KV_COMPANY_PROFILE_HASH_KEY, 'default']);
+      if (rawKv) {
+        try {
+          const parsed = JSON.parse(rawKv) as StoredCompanyProfilePdf;
+          if (parsed?.base64Data) return parsed;
+        } catch {
+          // Ignore malformed entry
+        }
+      }
+    }
+    try {
+      if (fs.existsSync(TMP_COMPANY_PROFILE_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(TMP_COMPANY_PROFILE_PATH, 'utf-8')) as StoredCompanyProfilePdf;
+        if (parsed?.base64Data) return parsed;
+      }
+    } catch {
+      // Ignore read error
+    }
+    return null;
+  }
+
+  async function deleteStoredCompanyProfilePdf(): Promise<void> {
+    if (getKvRestConfig()) {
+      await runKvCommand(['HDEL', KV_COMPANY_PROFILE_HASH_KEY, 'default']);
+    }
+    try {
+      if (fs.existsSync(TMP_COMPANY_PROFILE_PATH)) {
+        fs.unlinkSync(TMP_COMPANY_PROFILE_PATH);
+      }
+    } catch {
+      // Ignore unlink failure
+    }
+  }
+
+  app.get('/api/communications/company-profile', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
+    const profile = await loadStoredCompanyProfilePdf();
+    if (!profile) {
+      res.json({ exists: false });
+      return;
+    }
+    res.json({
+      exists: true,
+      fileName: profile.fileName,
+      mimeType: profile.mimeType,
+      fileSizeBytes: profile.fileSizeBytes,
+      updatedAt: profile.updatedAt,
+      updatedByName: profile.updatedByName || '',
+    });
+  });
+
+  app.get('/api/communications/company-profile/file', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
+    const profile = await loadStoredCompanyProfilePdf();
+    if (!profile?.base64Data) {
+      res.status(404).json({ error: 'Company Profile PDF has not been uploaded yet.' });
+      return;
+    }
+    const buf = Buffer.from(profile.base64Data, 'base64');
+    const safeName = path.basename(profile.fileName || 'SimplyBiz-Company-Profile.pdf').replace(/[^a-zA-Z0-9._ -]/g, '_');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(buf);
+  });
+
+  app.post('/api/communications/company-profile', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawFileName = sanitizeText(body.fileName, 160) || 'SimplyBiz-Company-Profile.pdf';
+    const rawMime = sanitizeText(body.mimeType, 80).toLowerCase();
+    const rawB64 = typeof body.base64Data === 'string' ? body.base64Data.trim() : '';
+
+    const looksLikePdf = rawMime === 'application/pdf' || /\.pdf$/i.test(rawFileName);
+    if (!looksLikePdf) {
+      res.status(400).json({ error: 'Company Profile must be a PDF file (.pdf).' });
+      return;
+    }
+    const cleanedBase64 = rawB64.includes('base64,') ? rawB64.split('base64,')[1] : rawB64;
+    if (!cleanedBase64) {
+      res.status(400).json({ error: 'Missing PDF file data.' });
+      return;
+    }
+    const buf = Buffer.from(cleanedBase64, 'base64');
+    const maxBytes = Math.floor(3.2 * 1024 * 1024);
+    if (buf.length === 0 || buf.length > maxBytes) {
+      res.status(400).json({ error: 'Company Profile PDF must be between 1 byte and 3.2 MB.' });
+      return;
+    }
+
+    const safeFileName = path.basename(rawFileName).replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 120) || 'SimplyBiz-Company-Profile.pdf';
+    const profileRecord: StoredCompanyProfilePdf = {
+      fileName: safeFileName.toLowerCase().endsWith('.pdf') ? safeFileName : `${safeFileName}.pdf`,
+      mimeType: 'application/pdf',
+      fileSizeBytes: buf.length,
+      base64Data: cleanedBase64,
+      updatedAt: new Date().toISOString(),
+      updatedByUid: req.authUser?.uid || 'default',
+      updatedByName: sanitizeText(body.updatedByName, 120) || req.authUser?.email || 'Admin',
+    };
+
+    const saved = await saveStoredCompanyProfilePdf(profileRecord);
+    if (!saved) {
+      res.status(500).json({ error: 'Could not save Company Profile PDF on the server.' });
+      return;
+    }
+
+    res.json({
+      saved: true,
+      profile: {
+        exists: true,
+        fileName: profileRecord.fileName,
+        mimeType: profileRecord.mimeType,
+        fileSizeBytes: profileRecord.fileSizeBytes,
+        updatedAt: profileRecord.updatedAt,
+        updatedByName: profileRecord.updatedByName,
+      },
+    });
+  });
+
+  app.delete('/api/communications/company-profile', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
+    await deleteStoredCompanyProfilePdf();
+    res.json({ deleted: true });
+  });
+
   interface EmailAttachmentPayload {
     fileName: string;
     mimeType: string;
@@ -2564,14 +2715,28 @@ export function createApiApp() {
       if (!rawAtt || typeof rawAtt !== 'object') continue;
       const attObj = rawAtt as Record<string, unknown>;
       const docFileId = sanitizeText(attObj.docFileId, 64);
+      const isCompanyProfile = attObj.companyProfile === true || docFileId === 'company_profile_pdf';
       const rawName = sanitizeText(attObj.fileName, 200);
       const rawMime = sanitizeText(attObj.mimeType, 120) || 'application/octet-stream';
       const rawB64 = typeof attObj.base64Data === 'string' ? attObj.base64Data.trim() : '';
 
-      if (rawB64) {
+      if (isCompanyProfile && !rawB64) {
+        const storedProfile = await loadStoredCompanyProfilePdf();
+        if (!storedProfile) {
+          res.status(404).json({
+            error: 'Company Profile PDF was not found on the server. Please upload it in Email & Call first.',
+          });
+          return;
+        }
+        resolvedAttachments.push({
+          fileName: rawName || storedProfile.fileName || 'SimplyBiz-Company-Profile.pdf',
+          mimeType: storedProfile.mimeType || 'application/pdf',
+          base64: storedProfile.base64Data,
+        });
+      } else if (rawB64) {
         const cleaned = rawB64.includes('base64,') ? rawB64.split('base64,')[1] : rawB64;
         const buf = Buffer.from(cleaned, 'base64');
-        if (buf.length > 0 && buf.length <= 3 * 1024 * 1024) {
+        if (buf.length > 0 && buf.length <= 3.5 * 1024 * 1024) {
           resolvedAttachments.push({
             fileName: path.basename(rawName || 'attachment').replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 160),
             mimeType: rawMime,

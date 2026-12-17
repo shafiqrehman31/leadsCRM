@@ -351,6 +351,20 @@ export const CreateLeadModal: React.FC<CreateLeadModalProps> = ({
   const wasOpenRef = React.useRef(false);
   const formRef = React.useRef<HTMLFormElement | null>(null);
 
+  const realSelectableMembers = React.useMemo(() => {
+    const dummyNames = new Set(['nadia haddad', 'omar farooq']);
+    const dummyIds = new Set(['tm_nadia_02', 'tm_omar_03', 'adv_nadia_02', 'adv_omar_03']);
+    const seen = new Set<string>();
+    return teamMembers.filter((m) => {
+      const idLower = (m.id || '').trim().toLowerCase();
+      const nameLower = (m.displayName || '').trim().toLowerCase();
+      if (!nameLower || dummyIds.has(idLower) || dummyNames.has(nameLower)) return false;
+      if (seen.has(nameLower)) return false;
+      seen.add(nameLower);
+      return true;
+    });
+  }, [teamMembers]);
+
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
@@ -362,9 +376,12 @@ export const CreateLeadModal: React.FC<CreateLeadModalProps> = ({
       setLeadCode(generateLeadCode(targetId));
       const ent = entities.find((e) => e.id === targetId);
       if (ent) setNewPageRef(`${getWebsiteHost(ent, ent.id)}/contact`);
-      setAssignedToName(userName || teamMembers[0]?.displayName || 'Advisor');
+      const matchedSelf = realSelectableMembers.find(
+        (m) => m.displayName.trim().toLowerCase() === (userName || '').trim().toLowerCase()
+      );
+      setAssignedToName(matchedSelf?.displayName || realSelectableMembers[0]?.displayName || '');
     }
-  }, [open, selectedEntityId, entities, userName, teamMembers]);
+  }, [open, selectedEntityId, entities, userName, realSelectableMembers]);
 
   if (!open) return null;
 
@@ -1003,20 +1020,29 @@ export const CreateLeadModal: React.FC<CreateLeadModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div className="space-y-1">
                   <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">Assigned Salesperson</label>
-                  <select
-                    value={assignedToName}
-                    onChange={(e) => setAssignedToName(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] text-slate-900 dark:text-white"
-                  >
-                    <option value={userName || 'Advisor'}>{userName || 'Advisor'}</option>
-                    {teamMembers
-                      .filter((m) => m.displayName !== userName)
-                      .map((m) => (
-                        <option key={m.id} value={m.displayName}>
-                          {m.displayName}
-                        </option>
-                      ))}
-                  </select>
+                  {(() => {
+                    const normalizedVal = assignedToName.trim().toLowerCase();
+                    const matchedMember = realSelectableMembers.find(
+                      (m) => m.displayName.trim().toLowerCase() === normalizedVal
+                    );
+                    const selectValue = matchedMember ? matchedMember.displayName : assignedToName;
+                    return (
+                      <select
+                        value={selectValue}
+                        onChange={(e) => setAssignedToName(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] text-slate-900 dark:text-white"
+                      >
+                        {!matchedMember && (
+                          <option value={assignedToName}>Select Salesperson...</option>
+                        )}
+                        {realSelectableMembers.map((m) => (
+                          <option key={m.id} value={m.displayName}>
+                            {m.displayName}
+                          </option>
+                        ))}
+                      </select>
+                    );
+                  })()}
                 </div>
 
                 <div className="space-y-1">

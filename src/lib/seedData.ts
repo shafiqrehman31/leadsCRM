@@ -207,8 +207,8 @@ export async function ensureUserAndWorkspaceSeed(
       jurisdiction: 'IFZA Dubai',
       serviceType: 'Software Consultancy License',
       sourceChannel: 'Google Ads · simply-biz.com/ifza-setup',
-      assignedToUid: 'adv_nadia_02',
-      assignedToName: 'Nadia Haddad',
+      assignedToUid: uid,
+      assignedToName: displayName || 'Shafiq Rehman',
       department: 'Sales & Advisory',
       priority: 'medium',
       nextFollowUpAt: '2026-12-04',
@@ -247,8 +247,8 @@ export async function ensureUserAndWorkspaceSeed(
       jurisdiction: 'Meydan Free Zone',
       serviceType: 'E-Commerce Formation & VAT',
       sourceChannel: 'Organic · simplybiznest.com/inquiry',
-      assignedToUid: 'adv_omar_03',
-      assignedToName: 'Omar Farooq',
+      assignedToUid: uid,
+      assignedToName: displayName || 'Shafiq Rehman',
       department: 'Sales & Advisory',
       priority: 'high',
       nextFollowUpAt: '2026-12-03',
@@ -267,8 +267,8 @@ export async function ensureUserAndWorkspaceSeed(
       jurisdiction: 'Shams Free Zone',
       serviceType: 'Holding Company & Tax Advisory',
       sourceChannel: 'Google Ads · simplybiznest.com/shams',
-      assignedToUid: 'adv_omar_03',
-      assignedToName: 'Omar Farooq',
+      assignedToUid: uid,
+      assignedToName: displayName || 'Shafiq Rehman',
       department: 'Accounting & Tax',
       priority: 'medium',
       nextFollowUpAt: '2026-12-15',
@@ -307,8 +307,8 @@ export async function ensureUserAndWorkspaceSeed(
       jurisdiction: 'ADGM Abu Dhabi',
       serviceType: 'FinTech Licensing & Bank KYC',
       sourceChannel: 'Google Ads · venturezoneuae.com/adgm',
-      assignedToUid: 'adv_nadia_02',
-      assignedToName: 'Nadia Haddad',
+      assignedToUid: uid,
+      assignedToName: displayName || 'Shafiq Rehman',
       department: 'Legal & Licensing',
       priority: 'high',
       nextFollowUpAt: '2026-12-03',
@@ -479,7 +479,7 @@ export async function ensureUserAndWorkspaceSeed(
 
   const teamMembers = [
     {
-      id: 'tm_owner_01',
+      id: `tm_${sanitizeId(uid)}`,
       displayName: (displayName || 'Shafiq Rehman').slice(0, 120),
       role: isBootAdmin ? 'super_admin' : 'entity_manager',
       department: 'Executive',
@@ -489,32 +489,6 @@ export async function ensureUserAndWorkspaceSeed(
       conversionRatePct: 44,
       avgResponseHours: 0.8,
       docsVerifiedCount: 34,
-      active: true,
-    },
-    {
-      id: 'tm_nadia_02',
-      displayName: 'Nadia Haddad',
-      role: 'entity_manager',
-      department: 'Sales & Advisory',
-      primaryEntityId: 'simply-biz',
-      activeDealsCount: 14,
-      closedRevenueAed: 164000,
-      conversionRatePct: 38,
-      avgResponseHours: 1.2,
-      docsVerifiedCount: 28,
-      active: true,
-    },
-    {
-      id: 'tm_omar_03',
-      displayName: 'Omar Farooq',
-      role: 'sales_advisor',
-      department: 'Sales & Advisory',
-      primaryEntityId: 'simplybiznest',
-      activeDealsCount: 11,
-      closedRevenueAed: 112500,
-      conversionRatePct: 35,
-      avgResponseHours: 1.6,
-      docsVerifiedCount: 19,
       active: true,
     },
   ];
@@ -989,10 +963,140 @@ export async function syncWorkspaceAccessPermissionsDetailed(
     }
   }
 
+  const dummyNames = new Set(['nadia haddad', 'omar farooq']);
+  const expectedByEmail = new Map<
+    string,
+    {
+      tmId: string;
+      name: string;
+      role: UserRole;
+      department: TeamDepartmentName;
+      allowedEntities?: string[];
+    }
+  >();
+
+  for (const u of usersByUid.values()) {
+    const emailKey = (u.email || '').trim().toLowerCase();
+    if (!emailKey) continue;
+    const hasEntities = Array.isArray(u.allowedEntityIds) && u.allowedEntityIds.length > 0;
+    if (u.role === 'viewer' && !hasEntities && !adminUidSet.has(u.uid) && emailKey !== BOOTSTRAPPED_ADMIN_EMAIL) {
+      continue;
+    }
+    const cleanName = (u.displayName || emailKey.split('@')[0] || 'Team Member').trim().slice(0, 120);
+    if (dummyNames.has(cleanName.toLowerCase())) continue;
+    expectedByEmail.set(emailKey, {
+      tmId: `tm_${sanitizeId(u.uid)}`,
+      name: cleanName,
+      role: u.role,
+      department: u.department,
+      allowedEntities: u.allowedEntityIds,
+    });
+  }
+
+  for (const g of grants) {
+    const emailKey = (g.email || '').trim().toLowerCase();
+    if (!emailKey) continue;
+    if (g.status === 'suspended') {
+      expectedByEmail.delete(emailKey);
+      continue;
+    }
+    const existing = expectedByEmail.get(emailKey);
+    const matchedUser = g.userUid ? usersByUid.get(g.userUid) : usersByEmail.get(emailKey);
+    const tmId = existing?.tmId || (matchedUser ? `tm_${sanitizeId(matchedUser.uid)}` : `tm_grant_${sanitizeId(emailKey)}`);
+    const cleanName = (existing?.name || g.displayName || emailKey.split('@')[0] || 'Advisor').trim().slice(0, 120);
+    if (dummyNames.has(cleanName.toLowerCase())) continue;
+    expectedByEmail.set(emailKey, {
+      tmId,
+      name: cleanName,
+      role: g.role,
+      department: g.department,
+      allowedEntities: g.allowedEntityIds,
+    });
+  }
+
+  const expectedByTmId = new Map<
+    string,
+    {
+      tmId: string;
+      name: string;
+      role: UserRole;
+      department: TeamDepartmentName;
+      allowedEntities?: string[];
+    }
+  >();
+  for (const entry of expectedByEmail.values()) {
+    expectedByTmId.set(entry.tmId, entry);
+  }
+
+  const existingTeamById = new Map<string, { displayName?: string; role?: string; department?: string; active?: boolean; memberUids?: string[] }>();
   for (const d of teamSnap.docs) {
-    const data = d.data() as { memberUids?: string[] };
-    if (!listsEqual(data.memberUids, globalUidArr)) {
-      pendingOps.push(() => safeUpdateDoc(d.ref, `team_directory/${d.id}`, { memberUids: globalUidArr }));
+    const data = d.data() as { displayName?: string; role?: string; department?: string; active?: boolean; memberUids?: string[] };
+    if (!expectedByTmId.has(d.id)) {
+      pendingOps.push(() =>
+        deleteDoc(d.ref)
+          .then(() => {
+            updatedDocs += 1;
+          })
+          .catch(() => {})
+      );
+      continue;
+    }
+    existingTeamById.set(d.id, data);
+  }
+
+  for (const entry of expectedByTmId.values()) {
+    const existing = existingTeamById.get(entry.tmId);
+    const safeName = entry.name.trim().slice(0, 120);
+    if (safeName.length < 2) continue;
+    const primaryEnt =
+      entry.allowedEntities && entry.allowedEntities[0] && entry.allowedEntities[0] !== 'all'
+        ? entry.allowedEntities[0]
+        : 'venturezone';
+
+    if (!existing) {
+      pendingOps.push(() =>
+        setDoc(
+          doc(db, 'team_directory', entry.tmId),
+          {
+            id: entry.tmId,
+            displayName: safeName,
+            role: entry.role,
+            department: entry.department,
+            primaryEntityId: primaryEnt,
+            activeDealsCount: 0,
+            closedRevenueAed: 0,
+            conversionRatePct: 0,
+            avgResponseHours: 1,
+            docsVerifiedCount: 0,
+            active: true,
+            memberUids: globalUidArr,
+            ownerId: adminUid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        )
+          .then(() => {
+            updatedDocs += 1;
+          })
+          .catch(() => {})
+      );
+    } else if (
+      existing.displayName !== safeName ||
+      existing.role !== entry.role ||
+      existing.department !== entry.department ||
+      existing.active !== true ||
+      !listsEqual(existing.memberUids, globalUidArr)
+    ) {
+      pendingOps.push(() =>
+        safeUpdateDoc(doc(db, 'team_directory', entry.tmId), `team_directory/${entry.tmId}`, {
+          displayName: safeName,
+          role: entry.role,
+          department: entry.department,
+          active: true,
+          memberUids: globalUidArr,
+        })
+      );
     }
   }
 
@@ -1156,29 +1260,74 @@ export async function saveUserAccessGrant(params: {
 
     // Add to team_directory so they appear in Lead Owner / Advisor assignment dropdowns
     const tmId = `tm_${sanitizeId(resolvedUid)}`;
-    const existingTm = await getDoc(doc(db, 'team_directory', tmId));
-    await setDoc(
-      doc(db, 'team_directory', tmId),
-      {
-        id: tmId,
-        displayName: safeDisplayName,
-        role: effectiveRole,
-        department: params.department,
-        primaryEntityId:
-          normalizedEntities[0] && normalizedEntities[0] !== 'all' ? normalizedEntities[0] : 'venturezone',
-        activeDealsCount: existingTm.exists() ? existingTm.data().activeDealsCount || 0 : 0,
-        closedRevenueAed: existingTm.exists() ? existingTm.data().closedRevenueAed || 0 : 0,
-        conversionRatePct: existingTm.exists() ? existingTm.data().conversionRatePct || 0 : 0,
-        avgResponseHours: existingTm.exists() ? existingTm.data().avgResponseHours || 1 : 1,
-        docsVerifiedCount: existingTm.exists() ? existingTm.data().docsVerifiedCount || 0 : 0,
-        active: grantStatus !== 'suspended',
-        memberUids: [params.adminUid, resolvedUid],
-        ownerId: existingTm.exists() ? existingTm.data().ownerId : params.adminUid,
-        createdAt: existingTm.exists() ? existingTm.data().createdAt : serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const grantTmId = `tm_grant_${sanitizeId(cleanEmail)}`;
+    const existingGrantTm = await getDoc(doc(db, 'team_directory', grantTmId));
+    if (existingGrantTm.exists()) {
+      await deleteDoc(doc(db, 'team_directory', grantTmId)).catch(() => {});
+    }
+
+    if (grantStatus === 'suspended') {
+      const existingTm = await getDoc(doc(db, 'team_directory', tmId));
+      if (existingTm.exists()) {
+        await deleteDoc(doc(db, 'team_directory', tmId)).catch(() => {});
+      }
+    } else {
+      const existingTm = await getDoc(doc(db, 'team_directory', tmId));
+      await setDoc(
+        doc(db, 'team_directory', tmId),
+        {
+          id: tmId,
+          displayName: safeDisplayName,
+          role: effectiveRole,
+          department: params.department,
+          primaryEntityId:
+            normalizedEntities[0] && normalizedEntities[0] !== 'all' ? normalizedEntities[0] : 'venturezone',
+          activeDealsCount: existingTm.exists() ? existingTm.data().activeDealsCount || 0 : 0,
+          closedRevenueAed: existingTm.exists() ? existingTm.data().closedRevenueAed || 0 : 0,
+          conversionRatePct: existingTm.exists() ? existingTm.data().conversionRatePct || 0 : 0,
+          avgResponseHours: existingTm.exists() ? existingTm.data().avgResponseHours || 1 : 1,
+          docsVerifiedCount: existingTm.exists() ? existingTm.data().docsVerifiedCount || 0 : 0,
+          active: true,
+          memberUids: [params.adminUid, resolvedUid],
+          ownerId: existingTm.exists() ? existingTm.data().ownerId : params.adminUid,
+          createdAt: existingTm.exists() ? existingTm.data().createdAt : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+  } else {
+    const grantTmId = `tm_grant_${sanitizeId(cleanEmail)}`;
+    if (grantStatus === 'suspended') {
+      const existingGrantTm = await getDoc(doc(db, 'team_directory', grantTmId));
+      if (existingGrantTm.exists()) {
+        await deleteDoc(doc(db, 'team_directory', grantTmId)).catch(() => {});
+      }
+    } else {
+      const existingGrantTm = await getDoc(doc(db, 'team_directory', grantTmId));
+      await setDoc(
+        doc(db, 'team_directory', grantTmId),
+        {
+          id: grantTmId,
+          displayName: safeDisplayName,
+          role: params.role,
+          department: params.department,
+          primaryEntityId:
+            normalizedEntities[0] && normalizedEntities[0] !== 'all' ? normalizedEntities[0] : 'venturezone',
+          activeDealsCount: 0,
+          closedRevenueAed: 0,
+          conversionRatePct: 0,
+          avgResponseHours: 1,
+          docsVerifiedCount: 0,
+          active: true,
+          memberUids: [params.adminUid],
+          ownerId: existingGrantTm.exists() ? existingGrantTm.data().ownerId : params.adminUid,
+          createdAt: existingGrantTm.exists() ? existingGrantTm.data().createdAt : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
   }
 
   await syncWorkspaceAccessPermissions(params.adminUid, params.adminEmail);

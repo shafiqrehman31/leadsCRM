@@ -623,6 +623,133 @@ function WorkspaceApp() {
     return Array.from(set);
   }, [entities, usersList, accessGrants, effectiveRole, user?.email]);
 
+  const realTeamMembers = useMemo(() => {
+    const dummyIds = new Set(['tm_nadia_02', 'tm_omar_03', 'adv_nadia_02', 'adv_omar_03']);
+    const dummyNames = new Set(['nadia haddad', 'omar farooq']);
+
+    // Build canonical list by email from Team & Role (users + access_grants)
+    const byEmail = new Map<string, TeamDirectoryMember>();
+
+    for (const u of usersList) {
+      const emailKey = (u.email || '').trim().toLowerCase();
+      if (!emailKey) continue;
+      const hasEntities = Array.isArray(u.allowedEntityIds) && u.allowedEntityIds.length > 0;
+      if (u.role === 'viewer' && !hasEntities && emailKey !== BOOTSTRAPPED_ADMIN_EMAIL) continue;
+      const cleanName = (u.displayName || emailKey.split('@')[0] || '').trim();
+      if (!cleanName || dummyNames.has(cleanName.toLowerCase())) continue;
+
+      byEmail.set(emailKey, {
+        id: `tm_${sanitizeId(u.uid)}`,
+        displayName: cleanName,
+        role: u.role,
+        department: u.department,
+        primaryEntityId: u.allowedEntityIds?.[0] && u.allowedEntityIds[0] !== 'all' ? u.allowedEntityIds[0] : 'venturezone',
+        activeDealsCount: 0,
+        closedRevenueAed: 0,
+        conversionRatePct: 0,
+        avgResponseHours: 1,
+        docsVerifiedCount: 0,
+        active: true,
+        ownerId: u.uid,
+      });
+    }
+
+    for (const g of accessGrants) {
+      const emailKey = (g.email || '').trim().toLowerCase();
+      if (!emailKey) continue;
+      if (g.status === 'suspended') {
+        byEmail.delete(emailKey);
+        continue;
+      }
+      const existing = byEmail.get(emailKey);
+      const cleanName = (existing?.displayName || g.displayName || emailKey.split('@')[0] || '').trim();
+      if (!cleanName || dummyNames.has(cleanName.toLowerCase())) continue;
+
+      byEmail.set(emailKey, {
+        id: existing?.id || (g.userUid ? `tm_${sanitizeId(g.userUid)}` : `tm_grant_${sanitizeId(emailKey)}`),
+        displayName: cleanName,
+        role: g.role,
+        department: g.department,
+        primaryEntityId: g.allowedEntityIds?.[0] && g.allowedEntityIds[0] !== 'all' ? g.allowedEntityIds[0] : 'venturezone',
+        activeDealsCount: 0,
+        closedRevenueAed: 0,
+        conversionRatePct: 0,
+        avgResponseHours: 1,
+        docsVerifiedCount: 0,
+        active: true,
+        ownerId: existing?.ownerId || g.ownerId,
+      });
+    }
+
+    if (byEmail.size > 0) {
+      const selfEmailKey = (user?.email || '').trim().toLowerCase();
+      if (user && selfEmailKey && !byEmail.has(selfEmailKey)) {
+        const selfName = (userProfile?.displayName || user.displayName || selfEmailKey.split('@')[0] || '').trim();
+        if (selfName && !dummyNames.has(selfName.toLowerCase())) {
+          byEmail.set(selfEmailKey, {
+            id: `tm_${sanitizeId(user.uid)}`,
+            displayName: selfName,
+            role: effectiveRole,
+            department: userProfile?.department || 'Sales & Advisory',
+            primaryEntityId: 'venturezone',
+            activeDealsCount: 0,
+            closedRevenueAed: 0,
+            conversionRatePct: 0,
+            avgResponseHours: 1,
+            docsVerifiedCount: 0,
+            active: true,
+            ownerId: user.uid,
+          });
+        }
+      }
+
+      const byName = new Map<string, TeamDirectoryMember>();
+      for (const m of byEmail.values()) {
+        const nameKey = m.displayName.trim().toLowerCase();
+        if (!byName.has(nameKey)) {
+          byName.set(nameKey, m);
+        }
+      }
+      return Array.from(byName.values()).sort((a, b) => a.displayName.localeCompare(b.displayName));
+    }
+
+    // Fallback for non-admin sessions where users/access_grants collections aren't listed:
+    // rely on synced team_directory entries only (excluding legacy dummy entries)
+    const fallbackByName = new Map<string, TeamDirectoryMember>();
+    for (const tm of teamMembers) {
+      if (!tm.active) continue;
+      const cleanName = (tm.displayName || '').trim();
+      const nameKey = cleanName.toLowerCase();
+      if (!cleanName || dummyIds.has(tm.id) || dummyNames.has(nameKey)) continue;
+      if (!fallbackByName.has(nameKey)) {
+        fallbackByName.set(nameKey, { ...tm, displayName: cleanName });
+      }
+    }
+
+    if (user) {
+      const selfName = (userProfile?.displayName || user.displayName || user.email?.split('@')[0] || '').trim();
+      const selfKey = selfName.toLowerCase();
+      if (selfName && !dummyNames.has(selfKey) && !fallbackByName.has(selfKey)) {
+        fallbackByName.set(selfKey, {
+          id: `tm_${sanitizeId(user.uid)}`,
+          displayName: selfName,
+          role: effectiveRole,
+          department: userProfile?.department || 'Sales & Advisory',
+          primaryEntityId: 'venturezone',
+          activeDealsCount: 0,
+          closedRevenueAed: 0,
+          conversionRatePct: 0,
+          avgResponseHours: 1,
+          docsVerifiedCount: 0,
+          active: true,
+          ownerId: user.uid,
+        });
+      }
+    }
+
+    return Array.from(fallbackByName.values()).sort((a, b) => a.displayName.localeCompare(b.displayName));
+  }, [teamMembers, usersList, accessGrants, user, userProfile, effectiveRole]);
+
   // Subscribe to custom email templates
   useEffect(() => {
     if (!authReady || !user || seeding) return;
@@ -987,7 +1114,7 @@ function WorkspaceApp() {
                   entities={scopedEntities}
                   leads={scopedLeads}
                   automations={automations}
-                  teamMembers={teamMembers}
+                  teamMembers={realTeamMembers}
                   followups={followups}
                   documents={documents}
                   leadActivities={leadActivities}
@@ -1038,7 +1165,7 @@ function WorkspaceApp() {
                   entities={scopedEntities}
                   automations={automations}
                   leads={scopedLeads}
-                  teamMembers={teamMembers}
+                  teamMembers={realTeamMembers}
                   selectedEntityId="all"
                   userUid={user.uid}
                   canManageAutomations={permissions.manageAutomations}
@@ -1058,7 +1185,7 @@ function WorkspaceApp() {
                   isBootstrappedAdmin={isBootAdmin}
                   usersList={usersList}
                   accessGrants={accessGrants}
-                  teamMembers={teamMembers}
+                  teamMembers={realTeamMembers}
                   onRefreshWorkspace={triggerWorkspaceSync}
                 />
               )}

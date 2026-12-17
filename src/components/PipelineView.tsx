@@ -929,7 +929,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
       {/* Enhanced Slide-Over Lead File Drawer */}
       {activeLead && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/60">
-          <div className="w-full max-w-3xl h-full bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 flex flex-col">
+          <div className="w-full max-w-4xl h-full bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 flex flex-col">
             {(() => {
               const ref = parseLeadReference(activeLead, entities);
               const currentNormStage = normalizeLeadStage(activeLead.stage);
@@ -938,13 +938,26 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
               const taskCount = followups.filter((f) => f.leadId === activeLead.id).length;
               const docCount = documents.filter((d) => d.leadId === activeLead.id).length;
               const actCount = leadActivities.filter((a) => a.leadId === activeLead.id).length;
+              const stageIdx = Math.max(
+                0,
+                PIPELINE_STAGES.findIndex((s) => s.id === currentNormStage)
+              );
+              const progressPct = Math.round(((stageIdx + 1) / PIPELINE_STAGES.length) * 100);
+              const activeStageMeta = PIPELINE_STAGES[stageIdx] || PIPELINE_STAGES[0];
+              const entitySiteUrl =
+                entities.find((e) => e.id === activeLead.entityId)?.websiteUrl ||
+                (activeLead.entityId === 'simply-biz'
+                  ? 'https://simply-biz.com/'
+                  : activeLead.entityId === 'simplybiznest'
+                  ? 'https://simplybiznest.com/'
+                  : 'https://venturezoneuae.com/');
 
               return (
                 <>
-                  {/* Drawer Header */}
-                  <div className="p-5 border-b border-slate-200 dark:border-slate-800 space-y-4 shrink-0">
+                  {/* Compact Pinned Drawer Header + Navigation Tabs */}
+                  <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5 shrink-0 bg-white dark:bg-[#111827]">
                     <div className="flex items-start justify-between gap-4">
-                      <div className="min-w-0 space-y-1">
+                      <div className="min-w-0 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-2 text-xs">
                           <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
                             {displayCode}
@@ -963,29 +976,36 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                           >
                             {ref.label}
                           </span>
+                          <span className="text-slate-400">·</span>
+                          <span className={`font-semibold ${activeStageMeta.colorClass}`}>
+                            {stageIdx + 1}. {activeStageMeta.shortLabel}
+                          </span>
                           <a
                             href={ref.fullUrl}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-500 hover:text-emerald-500 truncate max-w-[220px]"
+                            className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-500 hover:text-emerald-500 truncate max-w-[200px]"
                           >
                             <span className="truncate">{ref.pageRef}</span>
                             <ExternalLink className="w-3 h-3 shrink-0" />
                           </a>
                         </div>
 
-                        <h3
-                          className={`font-display text-xl font-bold truncate ${
-                            normalizeLeadStage(activeLead.stage) === 'new_lead'
-                              ? 'text-emerald-700 dark:text-emerald-300'
-                              : 'text-slate-900 dark:text-white'
-                          }`}
-                        >
-                          {activeLead.contactName}
-                        </h3>
-                        <p className="text-sm font-normal text-slate-400 dark:text-slate-500 truncate">
-                          {formatLeadSecondaryLabel(activeLead)}
-                        </p>
+                        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                          <h3
+                            className={`font-display text-lg font-bold truncate ${
+                              currentNormStage === 'new_lead'
+                                ? 'text-emerald-700 dark:text-emerald-300'
+                                : 'text-slate-900 dark:text-white'
+                            }`}
+                          >
+                            {activeLead.contactName}
+                          </h3>
+                          <span className="text-xs font-normal text-slate-400 dark:text-slate-500 truncate">
+                            {formatLeadSecondaryLabel(activeLead)}
+                          </span>
+                        </div>
+
                         <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-300">
                           <span className="inline-flex items-center gap-1">
                             <Phone className="w-3 h-3" />
@@ -1027,114 +1047,8 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Live Application Progress Tracker Bar */}
-                    {(() => {
-                      const stageIdx = Math.max(
-                        0,
-                        PIPELINE_STAGES.findIndex((s) => s.id === currentNormStage)
-                      );
-                      const progressPct = Math.round(((stageIdx + 1) / PIPELINE_STAGES.length) * 100);
-                      const activeStageMeta = PIPELINE_STAGES[stageIdx] || PIPELINE_STAGES[0];
-                      const entitySiteUrl =
-                        entities.find((e) => e.id === activeLead.entityId)?.websiteUrl ||
-                        (activeLead.entityId === 'simply-biz'
-                          ? 'https://simply-biz.com/'
-                          : activeLead.entityId === 'simplybiznest'
-                          ? 'https://simplybiznest.com/'
-                          : 'https://venturezoneuae.com/');
-
-                      return (
-                        <div className="p-2.5 rounded-lg border border-emerald-500/25 bg-emerald-500/5 space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-semibold text-emerald-700 dark:text-emerald-300">
-                                Live Application Progress Tracker
-                              </span>
-                              <span className="text-slate-400">·</span>
-                              <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                                {activeStageMeta.label} ({stageIdx + 1}/{PIPELINE_STAGES.length} · {progressPct}%)
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <button
-                                type="button"
-                                disabled={syncingTrackerLead}
-                                onClick={() => handleManualTrackerSync(activeLead)}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-medium disabled:opacity-60"
-                              >
-                                <RefreshCw className={`w-3 h-3 ${syncingTrackerLead ? 'animate-spin' : ''}`} />
-                                <span>{syncingTrackerLead ? 'Syncing...' : 'Sync to Live Website'}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  navigator.clipboard.writeText(displayCode);
-                                  setCopiedTrackingCode(true);
-                                  setTimeout(() => setCopiedTrackingCode(false), 1600);
-                                }}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] font-mono text-[11px] text-slate-700 dark:text-slate-200 hover:border-emerald-500"
-                              >
-                                {copiedTrackingCode ? (
-                                  <Check className="w-3 h-3 text-emerald-500" />
-                                ) : (
-                                  <Copy className="w-3 h-3" />
-                                )}
-                                <span>{copiedTrackingCode ? 'Copied Code' : `Code: ${displayCode}`}</span>
-                              </button>
-                              <a
-                                href={entitySiteUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] text-sky-600 dark:text-sky-400 hover:underline"
-                              >
-                                <span>{activeLead.entityName}</span>
-                                <ExternalLink className="w-3 h-3" />
-                              </a>
-                            </div>
-                          </div>
-                          <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                            <div
-                              className="h-full bg-emerald-500 transition-all duration-300"
-                              style={{ width: `${progressPct}%` }}
-                            />
-                          </div>
-                          {trackerSyncNote && (
-                            <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
-                              {trackerSyncNote}
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })()}
-
-                    {/* 9-Stage Selector */}
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                      {PIPELINE_STAGES.map((s, idx) => {
-                        const active = currentNormStage === s.id;
-                        return (
-                          <button
-                            key={s.id}
-                            type="button"
-                            title={s.description}
-                            disabled={!canWrite || locked}
-                            onClick={() => handleMoveStage(activeLead, s.id)}
-                            className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors text-left flex items-center gap-1.5 ${
-                              active
-                                ? 'border-emerald-500 bg-emerald-500/15 text-slate-900 dark:text-white'
-                                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
-                            } disabled:opacity-50`}
-                          >
-                            <span className={`w-2 h-2 rounded-sm shrink-0 ${s.accentBar}`} />
-                            <span className="truncate">
-                              {idx + 1}. {s.shortLabel}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
                     {/* Drawer Navigation Tabs */}
-                    <div className="flex items-center gap-1 overflow-x-auto pt-1">
+                    <div className="flex items-center gap-1 overflow-x-auto pt-0.5">
                       {(
                         [
                           { id: 'details', label: 'Lead Details (A/B/C)', icon: UserCheck },
@@ -1165,10 +1079,98 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Drawer Scrollable Body */}
-                  <div className="flex-1 overflow-y-auto p-5">
+                  {/* Drawer Scrollable Body (Live Tracker + Pipeline Stage + Active Tab Content all scroll together comfortably) */}
+                  <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+                    {/* Live Application Progress Tracker Bar */}
+                    <div className="p-2.5 rounded-lg border border-emerald-500/25 bg-emerald-500/5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                            Live Application Progress Tracker
+                          </span>
+                          <span className="text-slate-400">·</span>
+                          <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                            {activeStageMeta.label} ({stageIdx + 1}/{PIPELINE_STAGES.length} · {progressPct}%)
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={syncingTrackerLead}
+                            onClick={() => handleManualTrackerSync(activeLead)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-medium disabled:opacity-60"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${syncingTrackerLead ? 'animate-spin' : ''}`} />
+                            <span>{syncingTrackerLead ? 'Syncing...' : 'Sync to Live Website'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText(displayCode);
+                              setCopiedTrackingCode(true);
+                              setTimeout(() => setCopiedTrackingCode(false), 1600);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161E2E] font-mono text-[11px] text-slate-700 dark:text-slate-200 hover:border-emerald-500"
+                          >
+                            {copiedTrackingCode ? (
+                              <Check className="w-3 h-3 text-emerald-500" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>{copiedTrackingCode ? 'Copied Code' : `Code: ${displayCode}`}</span>
+                          </button>
+                          <a
+                            href={entitySiteUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] text-sky-600 dark:text-sky-400 hover:underline"
+                          >
+                            <span>{activeLead.entityName}</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-500 transition-all duration-300"
+                          style={{ width: `${progressPct}%` }}
+                        />
+                      </div>
+                      {trackerSyncNote && (
+                        <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+                          {trackerSyncNote}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* 9-Stage Selector */}
+                    <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-1.5">
+                      {PIPELINE_STAGES.map((s, idx) => {
+                        const active = currentNormStage === s.id;
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            title={s.description}
+                            disabled={!canWrite || locked}
+                            onClick={() => handleMoveStage(activeLead, s.id)}
+                            className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium transition-colors text-left flex items-center gap-1.5 ${
+                              active
+                                ? 'border-emerald-500 bg-emerald-500/15 text-slate-900 dark:text-white'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            } disabled:opacity-50`}
+                          >
+                            <span className={`w-2 h-2 rounded-sm shrink-0 ${s.accentBar}`} />
+                            <span className="truncate">
+                              {idx + 1}. {s.shortLabel}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
                     {locked && (
-                      <div className="mb-4 p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300">
+                      <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300">
                         This application has reached License Issued. Only Super Admins or Entity Managers can reopen or edit it.
                       </div>
                     )}
